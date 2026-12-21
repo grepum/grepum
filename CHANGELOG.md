@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2
+
+- **Dependency security & audit updates**:
+  - Updated `serde_json` from `1.0.154` to `1.0.157` (addresses
+    RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659).
+  - Updated `serde`, `serde_core`, and `serde_derive` from yanked `1.0.229` to
+    `1.0.230`.
+
 ## 0.5.1
 
 - **No panic on broken pipes** (#1): piping large output into `head` or
