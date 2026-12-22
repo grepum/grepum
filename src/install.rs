@@ -8,9 +8,10 @@
 //! (or `--force`), and `settings.json` is merged: only our own hook entry is
 //! added, updated or removed, everything else is left byte-for-byte in order.
 
+use crate::paths;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 const SKILL: &str = include_str!("../integrations/claude-code/skills/grepum/SKILL.md");
@@ -41,8 +42,7 @@ fn user_dir() -> Result<PathBuf> {
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(d));
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).context("cannot find home directory")?;
-    Ok(PathBuf::from(home).join(".claude"))
+    Ok(paths::home().context("cannot find home directory")?.join(".claude"))
 }
 
 pub fn claude_dir(scope: Scope, cwd: &Path) -> Result<PathBuf> {
@@ -52,45 +52,47 @@ pub fn claude_dir(scope: Scope, cwd: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Hook command. The binary's absolute path makes the hook independent of the
-/// PATH Claude Code's shell happens to get; the guard keeps it silent if the
-/// binary is later removed.
-/// Portable: finds grepum on PATH. Used for project scope, whose settings.json
-/// is committed and shared, so it must not contain this machine's paths.
-const PATH_HOOK: &str = "command -v grepum >/dev/null 2>&1 && grepum summary 2>/dev/null || true";
+/// Finds grepum on PATH, and is silent without it. Used for project scope,
+/// whose settings.json is committed and shared: no paths of this machine, and
+/// only syntax that means the same in sh, Git Bash and Windows PowerShell
+/// (no `&&`, no `/dev/null`). Claude Code drops stderr when a hook exits 0.
+const PATH_HOOK: &str = "grepum summary; exit 0";
 
-/// The SessionStart command. User scope pins this binary (so it works even if
-/// PATH isn't set up for Claude Code) and falls back to PATH; project scope
-/// only uses PATH.
-fn hook_command(scope: Scope) -> String {
-    if scope == Scope::Project {
-        return PATH_HOOK.to_string();
+/// The SessionStart hook. User scope pins this binary, so it works even if
+/// PATH isn't set up for Claude Code, and falls back to PATH if it's gone.
+fn hook(scope: Scope) -> Value {
+    let exe = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    match exe.filter(|_| scope == Scope::User) {
+        Some(exe) => user_hook(&paths::plain(&exe).to_string_lossy(), cfg!(windows)),
+        None => json!({"type": "command", "command": PATH_HOOK, "timeout": 30}),
     }
-    let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) else {
-        return PATH_HOOK.to_string();
-    };
-    let q = sh_quote(&bash_path(&exe.to_string_lossy()));
-    format!("if [ -x {q} ]; then {q} summary 2>/dev/null; else {PATH_HOOK}; fi; true")
 }
 
-/// A path as bash sees it. Claude Code runs hooks through bash (Git Bash on
-/// Windows), which can't use verbatim `\\?\C:\...` paths: strip the prefix
-/// and turn `C:\a\b` into `/c/a/b`. Unix paths pass through unchanged.
-fn bash_path(p: &str) -> String {
-    let p = if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else {
-        p.strip_prefix(r"\\?\").unwrap_or(p).to_string()
-    };
-    let b = p.as_bytes();
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        let rest = p[2..].replace('\\', "/");
-        return format!("/{}{}", (b[0] as char).to_ascii_lowercase(), if rest.starts_with('/') { rest } else { format!("/{rest}") });
+/// On Windows, Claude Code runs hooks in Git Bash, or in PowerShell when Git
+/// Bash isn't installed. PowerShell is always there, so ask for it.
+// [impl->req~grepum.claude.hook~1]
+fn user_hook(exe: &str, windows: bool) -> Value {
+    if windows {
+        let q = ps_quote(exe);
+        let command = format!(
+            "if (Test-Path -LiteralPath {q}) {{ & {q} summary }} elseif (Get-Command grepum -ErrorAction SilentlyContinue) {{ grepum summary }}; exit 0"
+        );
+        return json!({"type": "command", "shell": "powershell", "command": command, "timeout": 30});
     }
-    if p.starts_with(r"\\") {
-        return p.replace('\\', "/"); // UNC share: //server/share/...
+    let q = sh_quote(exe);
+    json!({"type": "command", "command": format!("if [ -x {q} ]; then {q} summary; else grepum summary; fi; exit 0"), "timeout": 30})
+}
+
+/// PowerShell also ends a single-quoted string at a typographic quote.
+fn ps_quote(s: &str) -> String {
+    let mut out = String::from("'");
+    for c in s.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            out.push(c);
+        }
     }
-    p
+    out + "'"
 }
 
 fn sh_quote(s: &str) -> String {
@@ -138,12 +140,22 @@ fn strip_hook(settings: &mut Value) -> bool {
     true
 }
 
+// [impl->req~grepum.claude.settings~1]
 fn read_settings(path: &Path) -> Result<Option<Value>> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Ok(None) };
+    // Only a missing file may be created: anything else holds the user's settings.
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::InvalidData => {
+            bail!("{} isn't UTF-8 (PowerShell's `>` writes UTF-16); nothing changed, save it as UTF-8 and run this again", path.display())
+        }
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let text = text.trim_start_matches(paths::BOM);
     if text.trim().is_empty() {
         return Ok(Some(json!({})));
     }
-    let v: Value = serde_json::from_str(&text)
+    let v: Value = serde_json::from_str(text)
         .with_context(|| format!("{} is not valid JSON; fix it or add the hook by hand (see integrations/claude-code/hooks/hooks.json)", path.display()))?;
     if !v.is_object() {
         bail!("{} is not a JSON object; refusing to modify it", path.display());
@@ -174,9 +186,11 @@ enum FileAction {
 }
 
 fn put_file(path: &Path, body: &str, opts: &Options) -> Result<FileAction> {
-    let content = format!("{}\n{MARKER}\n", body.trim_end());
-    let action = match std::fs::read_to_string(path) {
-        Err(_) => FileAction::Created,
+    // A binary built from a CRLF checkout carries CRLF; so may a checked-out project file.
+    let content = format!("{}\n{MARKER}\n", body.trim_end()).replace("\r\n", "\n");
+    let action = match std::fs::read(path).map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n")) {
+        Err(e) if e.kind() == ErrorKind::NotFound => FileAction::Created,
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
         Ok(old) if old == content => FileAction::Unchanged,
         Ok(old) if old.contains(MARKER) || opts.force => FileAction::Updated,
         Ok(_) => FileAction::SkippedForeign,
@@ -193,6 +207,8 @@ pub fn install_claude(out: &mut impl Write, cwd: &Path, opts: &Options) -> Resul
     let pre = if opts.dry_run { "would " } else { "" };
     writeln!(out, "Claude Code ({} scope): {}", if opts.scope == Scope::User { "user" } else { "project" }, dir.display())?;
 
+    let settings_path = dir.join("settings.json");
+    let existing = read_settings(&settings_path)?; // before writing anything, in case it can't be read
     for (rel, body) in FILES {
         let path = dir.join(rel);
         match put_file(&path, body, opts)? {
@@ -203,15 +219,13 @@ pub fn install_claude(out: &mut impl Write, cwd: &Path, opts: &Options) -> Resul
         }
     }
 
-    let settings_path = dir.join("settings.json");
-    let existing = read_settings(&settings_path)?;
     let existed = existing.is_some();
     let mut settings = existing.unwrap_or_else(|| json!({}));
     let before = settings.clone();
     strip_hook(&mut settings);
     let entry = json!({
         "matcher": HOOK_MATCHER,
-        "hooks": [{"type": "command", "command": hook_command(opts.scope), "timeout": 30}]
+        "hooks": [hook(opts.scope)]
     });
     let obj = settings.as_object_mut().unwrap();
     let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
@@ -286,20 +300,28 @@ pub fn uninstall_claude(out: &mut impl Write, cwd: &Path, opts: &Options) -> Res
 mod tests {
     use super::*;
 
+    // [test->req~grepum.claude.hook~1]
     #[test]
-    fn bash_paths() {
-        assert_eq!(bash_path(r"\\?\C:\Users\me\.local\bin\grepum.exe"), "/c/Users/me/.local/bin/grepum.exe");
-        assert_eq!(bash_path(r"C:\tools\grepum.exe"), "/c/tools/grepum.exe");
-        assert_eq!(bash_path(r"\\?\UNC\srv\share\grepum.exe"), "//srv/share/grepum.exe");
-        assert_eq!(bash_path("/usr/local/bin/grepum"), "/usr/local/bin/grepum");
-        assert_eq!(sh_quote("/a/it's"), r"'/a/it'\''s'");
+    fn hooks_fit_their_shell() {
+        assert_eq!(hook(Scope::Project)["command"], PATH_HOOK);
+        let win = user_hook(r"C:\Users\Pat O'Neil\.local\bin\grepum.exe", true);
+        assert_eq!(win["shell"], "powershell");
+        assert!(win["command"].as_str().unwrap().contains(r"& 'C:\Users\Pat O''Neil\.local\bin\grepum.exe' summary"), "{win}");
+        let unix = user_hook("/a/it's/grepum", false);
+        assert!(unix["shell"].is_null());
+        assert!(unix["command"].as_str().unwrap().contains(r"'/a/it'\''s/grepum' summary"), "{unix}");
+        assert!([hook(Scope::Project), win, unix].iter().all(is_our_hook));
     }
 
+    // Hooks written by earlier versions have to be found, or updating leaves two.
     #[test]
-    fn project_hook_has_no_machine_paths() {
-        assert_eq!(hook_command(Scope::Project), PATH_HOOK);
-        let user = hook_command(Scope::User);
-        assert!(!user.contains(r"\\?\") && !user.contains('\\'), "{user}");
+    fn older_hooks_are_recognised() {
+        for c in [
+            "command -v grepum >/dev/null 2>&1 && grepum summary 2>/dev/null || true",
+            "if [ -x '/c/x/grepum.exe' ]; then '/c/x/grepum.exe' summary 2>/dev/null; else true; fi; true",
+        ] {
+            assert!(is_our_hook(&json!({"type": "command", "command": c})));
+        }
     }
 
     #[test]

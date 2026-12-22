@@ -23,7 +23,7 @@ including uncommitted edits**. There is no index step to remember.
 | What did this branch change? | `grepum diff main`: symbols and call edges added or removed |
 | Same question on another branch/commit | add `--rev <rev>` to any command; no checkout needed |
 | When/why did this function change? Where did it come from? | `grepum log Class.method`: commits that added, modified, moved (across files) or removed it |
-| There used to be a function for X; where did it go? | `grepum find <words> --history`: also lists deleted symbols with the commit that removed them and a `git show <commit>^:<path>` to read the last version |
+| There used to be a function for X; where did it go? | `grepum find <words> --history`: also lists deleted symbols with the commit that removed them and a `git show <commit>~:<path>` to read the last version |
 
 | What must it do (rules, laws, specs)? | `grepum req find <words>`: requirements, not code; see the `grepum-requirements` skill |
 | Why is it so, what is planned? | `grepum doc find <words>`: other Markdown |

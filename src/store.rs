@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Bump whenever extraction or resolution output changes meaning.
-pub const SCHEMA: u32 = 9;
+pub const SCHEMA: u32 = 10;
 
 /// Tree graphs kept per repository.
 const KEEP_TREES: usize = 50;
@@ -140,9 +140,27 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = dir.join(format!(".tmp-{}-{:?}-{nonce}", std::process::id(), std::thread::current().id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let done = std::fs::write(&tmp, bytes).and_then(|_| replace(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(done?)
+}
+
+/// Rename `tmp` over `path`. Windows refuses while another process (a second
+/// agent, a virus scanner) has either file open, which is over in a moment.
+fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    let mut wait = Duration::from_millis(1);
+    loop {
+        match std::fs::rename(tmp, path) {
+            // 5: access denied, 32: sharing violation
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) && wait < Duration::from_millis(200) => {
+                std::thread::sleep(wait);
+                wait *= 2;
+            }
+            done => return done,
+        }
+    }
 }
 
 fn subdirs(p: &Path) -> Vec<PathBuf> {

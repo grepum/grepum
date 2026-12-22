@@ -54,9 +54,8 @@ pub fn open(path: &Path) {
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]);
-        c
+        // Not `cmd /C start`, which would interpret `&` and `^` in the path.
+        std::process::Command::new("explorer")
     } else {
         std::process::Command::new("xdg-open")
     };

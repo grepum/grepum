@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- **`grepum install claude` could replace your settings**: a `settings.json`
+  that isn't UTF-8 (such as one written by PowerShell's `>`) was treated as
+  missing and overwritten without a backup. It now stops and changes nothing;
+  UTF-8 with a byte order mark is read normally. Affected every platform.
+- **Windows**:
+  - The session hook no longer needs Git Bash: it runs in PowerShell. The
+    project-scope and plugin hooks work in sh, Git Bash and PowerShell. Run
+    `grepum install claude` again to get them.
+  - Claude Code's files go to the user profile even if `HOME` points elsewhere.
+  - `grepum upgrade` works when started from PowerShell 7, no longer passes
+    `\\?\` paths to the installer, and puts the old binary back if it fails.
+  - Files with CRLF line endings give the same facts as their blobs.
+  - A cache file briefly held open by another process no longer fails a query.
+  - `git` from MSYS2 or Cygwin works; `grepum html --open` works.
+- **Files with a byte order mark**: a requirement or section on the first line
+  of a Markdown file was missed, and `tsconfig.json` was ignored.
+- `show`, `outline` and `refs` accept `src\a.py:12`, `src\a.py:save` and
+  absolute paths in folders with spaces, for documents too. Piped text no longer
+  ends at the first character that isn't UTF-8.
+- `.CPP`, `.MD` and other upper-case extensions are recognised.
+
 ## 0.6.0
 
 - **Requirements** (`grepum req`): write the rules a system must follow as

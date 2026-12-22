@@ -70,3 +70,21 @@ recently used graphs and remove caches of other versions idle for 14 days.
 
 WHEN `grepum clear` runs in any worktree, grepum SHALL delete the shared cache
 and the private cache of every worktree.
+
+## Same content, same facts
+`req~grepum.cache.content~1`
+
+WHEN a file differs from its blob only in CRLF line endings or a UTF-8 byte order mark, grepum SHALL
+extract the same facts from both, because facts are cached by blob id.
+
+## Session hook in every shell
+`req~grepum.claude.hook~1`
+
+WHEN Claude Code runs the installed session hook in sh, Git Bash or Windows PowerShell, the hook SHALL
+print the summary, and outside a repository print nothing and still succeed.
+
+## Settings are never lost
+`req~grepum.claude.settings~1`
+
+IF an existing `settings.json` cannot be read, THEN `grepum install claude` SHALL stop with an error
+and change nothing.

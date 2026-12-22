@@ -18,8 +18,15 @@ them out, and find what a rule change affects. See [Requirements](#requirements)
 curl -fsSL https://raw.githubusercontent.com/grepum/grepum/main/install.sh | sh
 ```
 
-This downloads a prebuilt binary (macOS, Linux and Windows; x86_64 and arm64)
-into `~/.local/bin` and asks whether to set up Claude Code. Flags go after
+On Windows, in PowerShell:
+
+```
+irm https://github.com/grepum/grepum/releases/latest/download/grepum-installer.ps1 | iex
+grepum install claude      # in a new terminal; sets up Claude Code
+```
+
+Both download a prebuilt binary into `~/.local/bin` (x86_64 and arm64).
+`install.sh` also asks whether to set up Claude Code; its flags go after
 `sh -s --`:
 
 ```
@@ -34,12 +41,15 @@ Other ways to get the binary:
 ```
 grepum upgrade                                    # update an installed grepum to the latest release
 ./install.sh --from-source                        # from a checkout (needs Rust)
-powershell -c "irm https://github.com/grepum/grepum/releases/latest/download/grepum-installer.ps1 | iex"   # Windows
 ```
 
 The integrations can also be managed directly: `grepum install claude
 [--scope user|project] [--dry-run]`, `grepum uninstall claude`,
 `grepum install git-hooks`.
+
+Windows needs [Git for Windows](https://git-scm.com/download/win); grepum works
+the same in PowerShell, cmd and Git Bash. The binary is x86_64 and runs on arm64
+through Windows' emulation. `install.sh` also works in Git Bash.
 
 ## Usage
 

@@ -9,6 +9,7 @@
 
 use crate::facts::*;
 use crate::lang::{self, Language};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser};
@@ -17,7 +18,26 @@ thread_local! {
     static PARSERS: RefCell<HashMap<Lang, Parser>> = RefCell::new(HashMap::new());
 }
 
+/// A file's content without what differs between a checkout and the blob it
+/// came from: CRLF line endings (`core.autocrlf`) become LF. A byte order mark
+/// goes too, it would hide the first line's heading. Line numbers stay.
+pub fn normalize(raw: &[u8]) -> Cow<'_, [u8]> {
+    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
+    if !raw.windows(2).any(|w| w == b"\r\n") {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for (i, b) in raw.iter().enumerate() {
+        if *b != b'\r' || raw.get(i + 1) != Some(&b'\n') {
+            out.push(*b);
+        }
+    }
+    Cow::Owned(out)
+}
+
+// [impl->req~grepum.cache.content~1]
 pub fn extract(lang: Lang, raw: &[u8]) -> FileFacts {
+    let raw = &*normalize(raw);
     if lang == Lang::Markdown {
         return crate::spec::markdown::extract(raw);
     }

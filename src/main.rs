@@ -8,6 +8,7 @@ mod html;
 mod install;
 mod lang;
 mod outline;
+mod paths;
 mod query;
 mod refs;
 mod show;
@@ -20,8 +21,8 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use git::Repo;
 use snapshot::Snapshot;
-use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
 use store::Store;
 
 #[derive(Parser)]
@@ -284,7 +285,11 @@ fn with_stdin(targets: Vec<String>) -> (Vec<String>, bool) {
     let mut args = vec![];
     for t in targets {
         if t == "-" {
-            args.extend(std::io::stdin().lines().map_while(|l| l.ok()).filter(|l| !l.trim().is_empty()));
+            // Lossy: PowerShell may pipe text in the system's code page.
+            let mut bytes = vec![];
+            let _ = io::stdin().lock().read_to_end(&mut bytes);
+            let text = String::from_utf8_lossy(&bytes);
+            args.extend(text.trim_start_matches(paths::BOM).lines().filter(|l| !l.trim().is_empty()).map(str::to_string));
         } else {
             args.push(t);
         }
@@ -294,7 +299,7 @@ fn with_stdin(targets: Vec<String>) -> (Vec<String>, bool) {
 
 /// The requirements and document sections named by `args` (`req~name[~rev]`, a
 /// requirement's bare name when no symbol has it, `file.md:12`), and the other args.
-fn spec_targets(g: &graph::Graph, toplevel: &str, args: Vec<String>) -> Result<(Vec<u32>, Vec<String>)> {
+fn spec_targets(g: &graph::Graph, toplevel: &Path, args: Vec<String>) -> Result<(Vec<u32>, Vec<String>)> {
     let (mut items, mut rest) = (vec![], vec![]);
     for arg in args {
         let a = arg.trim();
@@ -302,10 +307,8 @@ fn spec_targets(g: &graph::Graph, toplevel: &str, args: Vec<String>) -> Result<(
             items.extend(requirement(g, a)?);
             continue;
         }
-        let place = a.split_whitespace().find_map(|t| {
-            let t = t.replace('\\', "/");
-            let t = t.strip_prefix(toplevel).map(|p| p.trim_start_matches('/')).unwrap_or(&t).trim_start_matches("./").to_string();
-            let (path, line) = t.split_once(':')?;
+        let place = paths::relative(a, toplevel).split_whitespace().find_map(|t| {
+            let (path, line) = t.trim_start_matches("./").split_once(':')?;
             let digits: String = line.chars().take_while(|c| c.is_ascii_digit()).collect();
             g.spec.at_line(g.spec.file(path)?, digits.parse().ok()?)
         });
@@ -575,7 +578,7 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                             let short = &e.commit[..10.min(e.commit.len())];
                             writeln!(
                                 out,
-                                "{:<9} {:<40} {}:{}  removed {} in {short}  (git show {short}^:{})",
+                                "{:<9} {:<40} {}:{}  removed {} in {short}  (git show {short}~:{})",
                                 e.kind, e.qual, e.path, e.line, date(e.time), e.path
                             )?;
                         }
@@ -657,8 +660,7 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                 .collect::<Result<_>>()?;
             let s = snapshot(&repo, &store, rev, false)?;
             let g = &s.graph;
-            let toplevel = repo.toplevel.to_string_lossy().replace('\\', "/");
-            let (items, _) = spec_targets(g, &toplevel, vec![symbol.clone()])?;
+            let (items, _) = spec_targets(g, &repo.toplevel, vec![symbol.clone()])?;
             if !items.is_empty() {
                 let mut text = spec::query::Text::new(&repo, rev);
                 if cli.json {
@@ -684,10 +686,9 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
         Cmd::Show { targets, max_lines, no_line_numbers, callees, limit } => {
             let s = snapshot(&repo, &store, rev, false)?;
             let (args, piped) = with_stdin(targets);
-            let toplevel = repo.toplevel.to_string_lossy().replace('\\', "/");
-            let (items, args) = spec_targets(&s.graph, &toplevel, args)?;
+            let (items, args) = spec_targets(&s.graph, &repo.toplevel, args)?;
             let mut text = spec::query::Text::new(&repo, rev);
-            let (picked, missing) = show::targets(&s.graph, &toplevel, &args, limit);
+            let (picked, missing) = show::targets(&s.graph, &repo.toplevel, &args, limit);
             if !piped {
                 // Piped text is mostly lines without a location; skipping those is expected.
                 for m in &missing {
@@ -719,8 +720,7 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
         Cmd::Outline { targets, depth, limit } => {
             let s = snapshot(&repo, &store, rev, false)?;
             let (args, piped) = with_stdin(targets);
-            let toplevel = repo.toplevel.to_string_lossy().replace('\\', "/");
-            let as_doc = |a: &str| s.graph.spec.file(a.trim().trim_start_matches("./").split(':').next().unwrap_or(""));
+            let as_doc = |a: &str| s.graph.spec.file(paths::relative(a, &repo.toplevel).trim_start_matches("./").split(':').next().unwrap_or(""));
             let (docs, args): (Vec<String>, Vec<String>) = args.into_iter().partition(|a| as_doc(a).is_some());
             let docs: Vec<u32> = docs.iter().filter_map(|a| as_doc(a)).collect();
             if args.is_empty() && !docs.is_empty() && cli.json {
@@ -732,7 +732,7 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                     return Ok(());
                 }
             }
-            let (sections, missing) = outline::targets(&s.graph, &toplevel, &args, limit);
+            let (sections, missing) = outline::targets(&s.graph, &repo.toplevel, &args, limit);
             if !piped {
                 for m in &missing {
                     eprintln!("grepum: no file, directory or symbol {m:?}");
@@ -885,12 +885,10 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                 std::fs::create_dir_all(dir)?;
             }
             std::fs::write(&path, page)?;
-            let path = path.canonicalize().unwrap_or(path);
+            let path = path.canonicalize().map(|p| paths::plain(&p)).unwrap_or(path);
             let frag = symbol.map(|sym| format!("#focus={}", sym.replace('%', "%25").replace(' ', "%20").replace('#', "%23"))).unwrap_or_default();
-            let shown = path.display().to_string();
-            let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).replace('\\', "/");
             writeln!(out, "wrote {} ({:.0} KiB)", path.display(), std::fs::metadata(&path)?.len() as f64 / 1024.0)?;
-            writeln!(out, "file://{}{}{frag}", if shown.starts_with('/') { "" } else { "/" }, shown)?;
+            writeln!(out, "{}{frag}", paths::file_url(&path))?;
             if open {
                 html::open(&path);
             }

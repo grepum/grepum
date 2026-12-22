@@ -14,6 +14,7 @@ use crate::show::{self, Source};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use std::path::Path;
 use tree_sitter::Node;
 
 /// Longest signature printed.
@@ -46,7 +47,7 @@ pub struct Entry {
 /// Sections named by `args`: files (also `path:line`, as `rg -n` prints),
 /// directories, or symbols (a type outlines its members). Returns the targets
 /// that matched nothing.
-pub fn targets(g: &Graph, toplevel: &str, args: &[String], per_name: usize) -> (Vec<Section>, Vec<String>) {
+pub fn targets(g: &Graph, toplevel: &Path, args: &[String], per_name: usize) -> (Vec<Section>, Vec<String>) {
     let paths: HashMap<&str, u32> = g.files.iter().enumerate().map(|(i, f)| (f.path.as_str(), i as u32)).collect();
     let mut sections: Vec<Section> = vec![];
     let mut missing = vec![];
@@ -65,8 +66,7 @@ pub fn targets(g: &Graph, toplevel: &str, args: &[String], per_name: usize) -> (
         }
     };
     for arg in args {
-        let a = arg.trim().replace('\\', "/");
-        let a = a.strip_prefix(toplevel).map(|p| p.trim_start_matches('/')).unwrap_or(&a);
+        let a = crate::paths::relative(arg, toplevel);
         let a = a.trim_start_matches("./").trim_end_matches('/');
         let path = a.split_whitespace().next().unwrap_or("");
         // `path`, or `path:line[:col][:text]`.

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v grepum >/dev/null 2>&1 && grepum summary 2>/dev/null || true",
+            "command": "grepum summary; exit 0",
             "timeout": 30
           }
         ]

@@ -30,7 +30,10 @@ binary. The installer:
   settings and hooks in order. In user scope the previous file is saved as
   `settings.json.grepum.bak`.
 - points the hook at the installed binary's absolute path, so it doesn't
-  depend on the PATH Claude Code's shell gets.
+  depend on the PATH Claude Code's shell gets. On Windows the hook runs in
+  PowerShell, so Git Bash isn't needed. The project-scope hook and the plugin's
+  find grepum on the PATH and work in sh, Git Bash and PowerShell alike.
+- stops without changing anything if `settings.json` can't be read.
 
 To try the plugin without installing anything:
 `claude --plugin-dir /path/to/grepum/integrations/claude-code`

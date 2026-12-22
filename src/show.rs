@@ -12,10 +12,12 @@ use crate::facts::Lang;
 use crate::git::Repo;
 use crate::graph::Graph;
 use crate::lang;
+use crate::paths;
 use crate::query;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use std::path::Path;
 use tree_sitter::{Node, Point, Tree};
 
 pub struct Options {
@@ -49,7 +51,7 @@ impl<'r> Source<'r> {
             } else {
                 std::fs::read(self.repo.toplevel.join(&f.path)).ok()
             };
-            self.cache.insert(file, bytes);
+            self.cache.insert(file, bytes.map(|b| extract::normalize(&b).into_owned()));
         }
         self.cache.get(&file).and_then(|b| b.as_ref())
     }
@@ -65,13 +67,13 @@ pub struct Picked {
 
 /// Definitions named by `targets` (symbols, `path:line`s), in order, without
 /// repeats, and the targets that matched nothing.
-pub fn targets(g: &Graph, toplevel: &str, args: &[String], per_name: usize) -> (Picked, Vec<String>) {
+pub fn targets(g: &Graph, toplevel: &Path, args: &[String], per_name: usize) -> (Picked, Vec<String>) {
     let mut out = Picked::default();
     let mut missing = vec![];
     let mut seen = HashSet::new();
-    let paths: HashMap<&str, u32> = g.files.iter().enumerate().map(|(i, f)| (f.path.as_str(), i as u32)).collect();
+    let files: HashMap<&str, u32> = g.files.iter().enumerate().map(|(i, f)| (f.path.as_str(), i as u32)).collect();
     for arg in args {
-        let found: Vec<u32> = match location(arg, toplevel, &paths) {
+        let found: Vec<u32> = match location(arg, toplevel, &files) {
             Some((file, line)) => {
                 let d = innermost(g, file, line);
                 out.at.extend(d);
@@ -97,17 +99,15 @@ pub fn targets(g: &Graph, toplevel: &str, args: &[String], per_name: usize) -> (
 }
 
 /// The first `path:line` in a line of text whose path is a file of the graph.
-fn location(text: &str, toplevel: &str, paths: &HashMap<&str, u32>) -> Option<(u32, u32)> {
-    for token in text.split_whitespace() {
-        let token = token.replace('\\', "/");
+fn location(text: &str, toplevel: &Path, files: &HashMap<&str, u32>) -> Option<(u32, u32)> {
+    for token in paths::relative(text, toplevel).split_whitespace() {
         for (pos, _) in token.match_indices(':') {
             let digits: String = token[pos + 1..].chars().take_while(|c| c.is_ascii_digit()).collect();
             if digits.is_empty() {
                 continue;
             }
             let path = token[..pos].trim_start_matches("./");
-            let path = path.strip_prefix(toplevel).map(|p| p.trim_start_matches('/')).unwrap_or(path);
-            if let (Some(f), Ok(line)) = (paths.get(path), digits.parse()) {
+            if let (Some(f), Ok(line)) = (files.get(path), digits.parse()) {
                 return Some((*f, line));
             }
         }
@@ -159,7 +159,7 @@ fn render_one(g: &Graph, src: &mut Source, d: u32, follow: bool) -> Option<Shown
     let file = &g.files[def.file as usize];
     let raw = src.read(g, def.file)?.clone();
     let text = String::from_utf8_lossy(&raw);
-    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let lines: Vec<&str> = text.split('\n').collect();
     let (start, end) = extent(file.lang, &raw, &lines, def.line, def.end_line);
     let end = end.min(lines.len() as u32);
     Some(Shown {

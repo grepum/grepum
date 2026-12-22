@@ -54,7 +54,9 @@ elif [ "$FROM_SOURCE" = 1 ]; then
 else
     BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 fi
-BIN="$BIN_DIR/grepum"
+# Git Bash on Windows
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=.exe ;; *) EXE="" ;; esac
+BIN="$BIN_DIR/grepum$EXE"
 
 in_git_repo() { git rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
@@ -82,6 +84,7 @@ if [ "$UNINSTALL" = 1 ]; then
     fi
     if [ -x "$BIN" ] && [ "$BIN_DIR" != "$CARGO_BIN" ]; then
         rm -f "$BIN" && say "removed $BIN"
+        [ -z "$EXE" ] || rm -f "$BIN_DIR/grepum.old.exe"    # parked by `grepum upgrade`
         rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/grepum"   # install receipt
     elif command -v cargo >/dev/null 2>&1 && cargo uninstall grepum >/dev/null 2>&1; then
         say "removed $CARGO_BIN/grepum"
@@ -118,7 +121,7 @@ fi
 say "  installed $("$BIN" --version)"
 
 FOUND=$(command -v grepum 2>/dev/null || true)
-if [ "$FOUND" != "$BIN" ]; then
+if [ "${FOUND%.exe}" != "${BIN%.exe}" ]; then
     say ""
     if [ -z "$FOUND" ]; then
         say "  note: $BIN_DIR is not on your PATH. Add this to your shell profile:"
@@ -126,6 +129,7 @@ if [ "$FOUND" != "$BIN" ]; then
         say "  note: another grepum ($FOUND) shadows the new one. Put this first on your PATH:"
     fi
     say "    export PATH=\"$BIN_DIR:\$PATH\""
+    [ -z "$EXE" ] || say "  and to PATH in Windows' environment variables, so programs outside Git Bash find it too."
 fi
 
 [ -n "$CLAUDE" ] || ask_claude_scope

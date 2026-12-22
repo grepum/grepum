@@ -5,6 +5,7 @@
 //! sentence and what covers it, so most questions take one call.
 
 use super::{Origin, Spec, Trace, TraceKind};
+use crate::extract::normalize;
 use crate::facts::*;
 use crate::git::Repo;
 use crate::graph::Graph;
@@ -44,7 +45,7 @@ impl<'r> Text<'r> {
         }
         for (path, oid) in wanted {
             let raw = if self.from_git { blobs.get(oid).cloned() } else { std::fs::read(self.repo.toplevel.join(path)).ok() };
-            let lines = String::from_utf8_lossy(&raw.unwrap_or_default()).lines().map(str::to_string).collect();
+            let lines = String::from_utf8_lossy(&normalize(&raw.unwrap_or_default())).lines().map(str::to_string).collect();
             self.cache.insert(path.to_string(), lines);
         }
     }

@@ -28,6 +28,7 @@ git blobs -> facts per file -> graph per tree -> queries -> main.rs prints
 | `src/graph/` | Links facts of all files. `build` splits code (`resolve.rs`) from Markdown (`spec`). |
 | `src/spec/` | Requirements and documents. See below. |
 | `src/snapshot.rs`, `src/store.rs` | Which files make up a revision or the worktree; the cache in `.git/grepum`. |
+| `src/paths.rs` | Paths as git, shells and Windows write them. Compare or print an absolute path only through this. |
 | `src/query.rs`, `show.rs`, `refs.rs`, `outline.rs`, `history.rs` | Code queries. |
 | `src/main.rs` | Commands, arguments, text and `--json` output. |
 | `integrations/claude-code/` | Skills, subagent and hook; compiled into the binary by `src/install.rs`. |
@@ -48,6 +49,10 @@ EARS check), `tags.rs` (`[impl->` comments), `mod.rs` (the `Spec` graph and its
 - No Markdown, YAML or requirements package: the format is small on purpose.
   Any new dependency has to pass `deny.toml` and be at least 5 days old.
 - A missing link is better than a wrong one. Don't guess; mark or drop.
+- Windows is supported. Read a file's content through `extract::normalize`
+  (CRLF, byte order mark), take file names from users through `paths::relative`,
+  and keep hook commands to syntax that sh and Windows PowerShell 5.1 share.
+  Use `cfg!(windows)`, not `#[cfg]`, so every platform compiles the code.
 - Output is for agents: `path:line` on every hit so it pipes into `grepum show
   -`, short by default, and an error says what to run next.
 

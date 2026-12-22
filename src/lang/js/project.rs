@@ -200,7 +200,7 @@ fn join(dir: &str, rel: &str) -> String {
 
 /// tsconfig files are JSON with comments and trailing commas.
 fn parse_jsonc(bytes: &[u8]) -> Option<Value> {
-    let src = std::str::from_utf8(bytes).ok()?;
+    let src = std::str::from_utf8(bytes).ok()?.trim_start_matches(crate::paths::BOM);
     let mut out = String::with_capacity(src.len());
     let mut chars = src.chars().peekable();
     let mut in_str = false;

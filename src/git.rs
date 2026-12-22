@@ -5,6 +5,7 @@
 //! correct for every repository layout git supports (linked worktrees,
 //! submodules, sha256 repos, filters) without reimplementing any of it.
 
+use crate::paths;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -57,16 +58,6 @@ pub enum Change {
     Deleted(String),
 }
 
-/// Git prints `C:/x/y` on Windows; use the platform separator so paths we
-/// join onto it don't come out mixed (`C:/x/.git\\grepum`).
-fn native(p: &str) -> PathBuf {
-    if cfg!(windows) {
-        PathBuf::from(p.replace('/', "\\"))
-    } else {
-        PathBuf::from(p)
-    }
-}
-
 fn git(cwd: &Path) -> Command {
     let mut c = Command::new("git");
     c.current_dir(cwd);
@@ -102,9 +93,9 @@ impl Repo {
         ]))
         .context("not inside a git worktree")?;
         let mut lines = out.lines();
-        let toplevel = native(lines.next().unwrap_or_default());
-        let common_dir = native(lines.next().unwrap_or_default());
-        let git_dir = native(lines.next().unwrap_or_default());
+        let toplevel = paths::from_git(lines.next().unwrap_or_default());
+        let common_dir = paths::from_git(lines.next().unwrap_or_default());
+        let git_dir = paths::from_git(lines.next().unwrap_or_default());
         Ok(Repo { toplevel, common_dir, git_dir })
     }
 
@@ -297,6 +288,6 @@ impl Repo {
 
     pub fn hooks_dir(&self) -> Result<PathBuf> {
         let p = run_str(self.cmd().args(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]))?;
-        Ok(native(&p))
+        Ok(paths::from_git(&p))
     }
 }

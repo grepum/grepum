@@ -2,6 +2,7 @@
 //! the release installer into the directory the binary already lives in.
 //! Needs `curl` (and PowerShell on Windows); no HTTP client is linked into grepum.
 
+use crate::paths::{self, home};
 use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,7 @@ pub fn run(out: &mut impl Write, opts: &Options) -> Result<()> {
         return Ok(());
     }
 
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = paths::plain(&std::env::current_exe()?.canonicalize()?);
     let dir = exe.parent().context("binary has no parent directory")?.to_path_buf();
     if let Some(hint) = managed_elsewhere(&dir) {
         bail!("this grepum ({}) is managed by another tool; upgrade it with: {hint}", exe.display());
@@ -83,14 +84,10 @@ fn managed_elsewhere(dir: &Path) -> Option<&'static str> {
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".cargo")))
         .map(|c| c.join("bin"));
-    if cargo_bin.and_then(|c| c.canonicalize().ok()).as_deref() == Some(dir) {
+    if cargo_bin.and_then(|c| c.canonicalize().ok()).is_some_and(|c| paths::plain(&c) == dir) {
         return Some("git pull && ./install.sh --from-source");
     }
     None
-}
-
-fn home() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
 fn installer_cmd(dir: &Path) -> Command {
@@ -98,7 +95,10 @@ fn installer_cmd(dir: &Path) -> Command {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
-            .arg(format!("irm {base}/grepum-installer.ps1 | iex"));
+            .arg(format!("irm {base}/grepum-installer.ps1 | iex"))
+            // Started from PowerShell 7 we inherit its module path, with which
+            // Windows PowerShell can't load its own modules.
+            .env_remove("PSModulePath");
         c
     } else {
         let mut c = Command::new("sh");
@@ -118,11 +118,14 @@ fn install_into(dir: &Path, exe: &Path) -> Result<()> {
         let _ = std::fs::remove_file(&parked);
         std::fs::rename(exe, &parked).context("could not move the running binary aside")?;
     }
-    let status = installer_cmd(dir).status().context("failed to start the installer")?;
-    if !status.success() {
-        if cfg!(windows) && !exe.exists() {
-            let _ = std::fs::rename(&parked, exe);
-        }
+    let status = installer_cmd(dir).status();
+    // PowerShell can report success for a script that gave up, so look at the result too.
+    let installed = exe.exists();
+    if cfg!(windows) && !installed {
+        std::fs::rename(&parked, exe).with_context(|| format!("could not restore grepum; rename {} back by hand", parked.display()))?;
+    }
+    let status = status.context("failed to start the installer")?;
+    if !status.success() || !installed {
         bail!("the installer failed ({status})");
     }
     Ok(())

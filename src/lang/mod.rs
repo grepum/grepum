@@ -39,9 +39,10 @@ pub fn support(lang: Lang) -> &'static dyn Language {
     }
 }
 
-/// The language of a source file, by extension.
+/// The language of a source file, by extension (`.CPP` and `.MD` count too).
 pub fn of_path(path: &str) -> Option<Lang> {
-    let ext = path.rsplit_once('.')?.1;
+    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    let ext = ext.as_str();
     if matches!(ext, "md" | "markdown") {
         return Some(Lang::Markdown);
     }

@@ -151,7 +151,7 @@ fn resolve_symbol_inner(g: &Graph, sym: &str) -> Vec<u32> {
 }
 
 fn resolve_symbol_any(g: &Graph, sym: &str) -> Vec<u32> {
-    let sym = sym.replace("::", ".");
+    let sym = sym.replace("::", ".").replace('\\', "/"); // `src\a.py:save`
     let sym = sym.as_str();
     let (file_filter, name) = match sym.rsplit_once(':') {
         Some((f, n)) if f.contains('/') || f.contains('.') && !n.is_empty() && !f.ends_with(':') => (Some(f), n),
