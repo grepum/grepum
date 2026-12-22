@@ -1,6 +1,6 @@
 ---
 name: grepum
-description: Navigate code through the grepum call graph instead of grepping. Use for "where is X defined", "who calls X", "what does X call", "what breaks if I change X", "what did this branch change structurally", and before editing a symbol you haven't read yet. Works for Python, TypeScript/JavaScript, Rust, Go, C/C++ and Unreal Engine projects, in any worktree or at any commit.
+description: Navigate code through the grepum call graph instead of grepping. Use for "where is X defined", "who calls X", "what does X call", "what breaks if I change X", "what did this branch change structurally", and before editing a symbol you haven't read yet. Works for Python, TypeScript/JavaScript, Rust, Go, C/C++ and Unreal Engine projects, in any worktree or at any commit. For business rules, laws and specs with ids like `req~area.rule~1`, use the `grepum-requirements` skill.
 ---
 
 # grepum
@@ -24,6 +24,13 @@ including uncommitted edits**. There is no index step to remember.
 | Same question on another branch/commit | add `--rev <rev>` to any command; no checkout needed |
 | When/why did this function change? Where did it come from? | `grepum log Class.method`: commits that added, modified, moved (across files) or removed it |
 | There used to be a function for X; where did it go? | `grepum find <words> --history`: also lists deleted symbols with the commit that removed them and a `git show <commit>^:<path>` to read the last version |
+
+| What must it do (rules, laws, specs)? | `grepum req find <words>`: requirements, not code; see the `grepum-requirements` skill |
+| Why is it so, what is planned? | `grepum doc find <words>`: other Markdown |
+
+`grepum find` never returns requirements or documents. When `show` prints
+`implements req~...` above a function, read that rule (`grepum show 'req~...'`)
+before changing what the function does.
 
 Symbols can be written `Name`, `Class.method`, `Class::Method`, or
 `path/suffix.py:Class.method` to disambiguate. Add `--json` for structured

@@ -1,0 +1,205 @@
+{
+ "grepum": "0.6.0",
+ "scale": [
+  {
+   "rules": 100,
+   "all_rules_tokens": 6823,
+   "find": {
+    "questions": 60,
+    "rank1": 58,
+    "in_answer": 60,
+    "grepum_tokens": 548,
+    "grep_tokens": 740
+   },
+   "impact": {
+    "questions": 27,
+    "exact": 27,
+    "grepum_tokens": 116,
+    "grep_tokens": 82,
+    "grep_calls_median": 3,
+    "grep_calls_max": 10
+   },
+   "check": {
+    "grepum_tokens": 1216,
+    "grep_tokens": 1815,
+    "stale_found": 6
+   },
+   "ms": {
+    "cold_index": 43.3,
+    "find": 25.1,
+    "impact": 24.4,
+    "check": 23.9
+   }
+  },
+  {
+   "rules": 400,
+   "all_rules_tokens": 28618,
+   "find": {
+    "questions": 60,
+    "rank1": 59,
+    "in_answer": 60,
+    "grepum_tokens": 563,
+    "grep_tokens": 2270
+   },
+   "impact": {
+    "questions": 60,
+    "exact": 60,
+    "grepum_tokens": 114,
+    "grep_tokens": 80,
+    "grep_calls_median": 3,
+    "grep_calls_max": 11
+   },
+   "check": {
+    "grepum_tokens": 1267,
+    "grep_tokens": 7370,
+    "stale_found": 6
+   },
+   "ms": {
+    "cold_index": 51.2,
+    "find": 27.1,
+    "impact": 24.3,
+    "check": 24.8
+   }
+  },
+  {
+   "rules": 1200,
+   "all_rules_tokens": 90432,
+   "find": {
+    "questions": 60,
+    "rank1": 59,
+    "in_answer": 60,
+    "grepum_tokens": 602,
+    "grep_tokens": 6646
+   },
+   "impact": {
+    "questions": 60,
+    "exact": 60,
+    "grepum_tokens": 102,
+    "grep_tokens": 66,
+    "grep_calls_median": 2,
+    "grep_calls_max": 10
+   },
+   "check": {
+    "grepum_tokens": 1340,
+    "grep_tokens": 23597,
+    "stale_found": 6
+   },
+   "ms": {
+    "cold_index": 74.1,
+    "find": 35.0,
+    "impact": 26.2,
+    "check": 29.0
+   }
+  },
+  {
+   "rules": 2100,
+   "all_rules_tokens": 158912,
+   "find": {
+    "questions": 60,
+    "rank1": 60,
+    "in_answer": 60,
+    "grepum_tokens": 602,
+    "grep_tokens": 11020
+   },
+   "impact": {
+    "questions": 60,
+    "exact": 60,
+    "grepum_tokens": 116,
+    "grep_tokens": 81,
+    "grep_calls_median": 2,
+    "grep_calls_max": 10
+   },
+   "check": {
+    "grepum_tokens": 1316,
+    "grep_tokens": 41373,
+    "stale_found": 6
+   },
+   "ms": {
+    "cold_index": 100.3,
+    "find": 44.1,
+    "impact": 29.9,
+    "check": 35.6
+   }
+  }
+ ],
+ "baseline": {
+  "version": "0.5.2",
+  "repos": [
+   {
+    "repo": "flask",
+    "markdown_files": 6,
+    "before": {
+     "cold_index_ms": 72,
+     "find_ms": 33.4,
+     "cache_kib": 469
+    },
+    "after": {
+     "cold_index_ms": 69,
+     "find_ms": 33.5,
+     "cache_kib": 470
+    },
+    "same_code_graph": true
+   },
+   {
+    "repo": "hono",
+    "markdown_files": 18,
+    "before": {
+     "cold_index_ms": 190,
+     "find_ms": 52.8,
+     "cache_kib": 2046
+    },
+    "after": {
+     "cold_index_ms": 189,
+     "find_ms": 48.8,
+     "cache_kib": 2061
+    },
+    "same_code_graph": true
+   },
+   {
+    "repo": "ripgrep",
+    "markdown_files": 22,
+    "before": {
+     "cold_index_ms": 111,
+     "find_ms": 39.1,
+     "cache_kib": 1306
+    },
+    "after": {
+     "cold_index_ms": 107,
+     "find_ms": 38.6,
+     "cache_kib": 1315
+    },
+    "same_code_graph": true
+   },
+   {
+    "repo": "fzf",
+    "markdown_files": 9,
+    "before": {
+     "cold_index_ms": 123,
+     "find_ms": 32.1,
+     "cache_kib": 955
+    },
+    "after": {
+     "cold_index_ms": 125,
+     "find_ms": 32.6,
+     "cache_kib": 974
+    },
+    "same_code_graph": true
+   },
+   {
+    "repo": "leveldb",
+    "markdown_files": 7,
+    "before": {
+     "cold_index_ms": 107,
+     "find_ms": 31.5,
+     "cache_kib": 1140
+    },
+    "after": {
+     "cold_index_ms": 110,
+     "find_ms": 31.0,
+     "cache_kib": 1145
+    },
+    "same_code_graph": true
+   }
+  ]
+ }
+}

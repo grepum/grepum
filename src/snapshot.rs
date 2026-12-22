@@ -110,6 +110,7 @@ pub fn for_rev(repo: &Repo, store: &Store, rev: &str, rebuild: bool) -> Result<S
     let path = store.tree_path(&tree);
     if !rebuild {
         if let Some(graph) = store::load::<Graph>(&path) {
+            store.touch_tree(&tree);
             report.source = "tree cache";
             report.files = graph.files.len();
             report.ms = t.elapsed().as_secs_f64() * 1e3;
@@ -118,7 +119,7 @@ pub fn for_rev(repo: &Repo, store: &Store, rev: &str, rebuild: bool) -> Result<S
     }
     let entries = repo.ls_tree(&tree)?.into_iter().map(|e| (e.path, e.oid)).collect();
     let graph = build(repo, store, entries, &HashMap::new(), &mut report)?;
-    store::save(&path, &graph)?;
+    store.save_tree(&tree, &graph)?;
     report.source = "built";
     report.ms = t.elapsed().as_secs_f64() * 1e3;
     Ok(Snapshot { graph, label: format!("{rev} (tree {})", &tree[..12]), report })

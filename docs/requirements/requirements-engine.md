@@ -1,0 +1,72 @@
+# Requirements engine
+
+The rules `grepum req` itself follows, written in its own format. CI runs
+`grepum req check grepum` on them.
+
+## Id and sentence
+`req~grepum.req.format~1`
+
+WHEN a Markdown heading is followed by a line holding only an id (`req~`, a
+name, `~`, a revision number), grepum SHALL treat the section as a requirement and report a missing or malformed
+SHALL sentence, id or field in `req check`.
+
+## Examples in documentation
+`req~grepum.req.fences~1`
+
+WHILE reading fenced code, indented code or front matter, grepum SHALL ignore ids and headings,
+so documentation can show the format.
+
+## Tags only in comments
+`req~grepum.req.tags~1`
+
+WHEN a comment contains `[impl->...]` or `[test->...]` with a requirement id,
+grepum SHALL link the definition below the comment, or else the one around it,
+to that requirement; a tag inside a string SHALL be ignored.
+
+## Coverage
+`req~grepum.req.coverage~1`
+
+WHEN `req check` finds an active requirement without the code or tests it
+needs, grepum SHALL report an error and exit with status 1.
+
+- Depends: req~grepum.req.tags~1
+
+## Stale references
+`req~grepum.req.stale~1`
+
+WHEN a tag or `Depends:` names a revision that no longer exists while another
+revision does, grepum SHALL report it as stale and name the current revision.
+
+- Depends: req~grepum.req.tags~1
+
+## Revisions side by side
+`req~grepum.req.validity~1`
+
+WHEN two revisions of a requirement apply on the same day, grepum SHALL report
+the overlap; revisions with separate `Valid:` ranges SHALL both stay active.
+
+## Impact
+`req~grepum.req.impact~1`
+
+WHEN asked for the impact of a requirement, grepum SHALL list every requirement
+that depends on it, directly or not, with the code and tests tagged with each.
+
+- Depends: req~grepum.req.tags~1
+
+## Code queries stay code queries
+`req~grepum.req.isolation~1`
+
+The code graph and the results of code queries SHALL be the same with and
+without requirements in the repository.
+
+## Bounded cache
+`req~grepum.cache.bounded~1`
+
+WHEN a graph is added to the cache, grepum SHALL keep at most the 50 most
+recently used graphs and remove caches of other versions idle for 14 days.
+
+## Complete clear
+`req~grepum.cache.clear~1`
+
+WHEN `grepum clear` runs in any worktree, grepum SHALL delete the shared cache
+and the private cache of every worktree.

@@ -1,12 +1,13 @@
 # grepum for Claude Code
 
-A Claude Code plugin with three parts:
+A Claude Code plugin with four parts:
 
 | Part | File | What it does |
 |---|---|---|
 | Skill | `skills/grepum/SKILL.md` | Teaches Claude when to use `grepum` instead of grep, and how to read its output (incl. Unreal specifics). Loaded on demand. |
+| Skill | `skills/grepum-requirements/SKILL.md` | Teaches Claude to look up, write, link and check requirements with `grepum req`. Loaded when behaviour, rules or laws are the question. |
 | Subagent | `agents/code-navigator.md` | A read-only explorer (Haiku, so it's fast and cheap) that answers where/who-calls/impact questions with file:line evidence, keeping file dumps out of the main context. |
-| Hook | `hooks/hooks.json` | On session start/resume/compact, injects `grepum summary` (size, languages, most-called symbols) so Claude knows the graph exists. |
+| Hook | `hooks/hooks.json` | On session start/resume/compact, injects `grepum summary` (size, languages, most-called symbols, requirement areas) so Claude knows the graph exists. |
 
 No "remember to re-index after editing" rule is needed. Every query reflects
 the worktree's uncommitted state, and new worktrees reuse the shared cache.
@@ -22,7 +23,7 @@ grepum uninstall claude [--scope ...]   # remove it again
 
 Or let `./install.sh --claude user|project` do it after building the
 binary. The installer:
-- writes `skills/grepum/SKILL.md` and `agents/code-navigator.md` and marks
+- writes the two skills and `agents/code-navigator.md` and marks
   them as its own. Files it didn't write are never overwritten unless you pass
   `--force`.
 - merges one `SessionStart` entry into `settings.json`, keeping your other

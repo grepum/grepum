@@ -18,6 +18,9 @@ thread_local! {
 }
 
 pub fn extract(lang: Lang, raw: &[u8]) -> FileFacts {
+    if lang == Lang::Markdown {
+        return crate::spec::markdown::extract(raw);
+    }
     let support = lang::support(lang);
     let (rewritten, attrs, extra_defs) = match support.preprocess(raw) {
         Some(p) => (Some(p.src), p.attrs, p.defs),
@@ -29,7 +32,7 @@ pub fn extract(lang: Lang, raw: &[u8]) -> FileFacts {
     let mut w = Walker {
         support,
         src,
-        facts: FileFacts { lang, defs: vec![], refs: vec![], imports: vec![], bindings: vec![], exports: vec![], lines },
+        facts: FileFacts { lang, defs: vec![], refs: vec![], imports: vec![], bindings: vec![], exports: vec![], lines, tags: vec![], doc: None },
         scopes: vec![],
         owners: vec![],
         cur_line: 0,
@@ -40,6 +43,7 @@ pub fn extract(lang: Lang, raw: &[u8]) -> FileFacts {
     if let Some(tree) = tree {
         w.visit(tree.root_node());
         w.collect_references(tree.root_node());
+        w.facts.tags = crate::spec::tags::collect(support, src, &tree, &w.facts.defs);
     }
     w.facts.defs.extend(extra_defs);
     w.facts

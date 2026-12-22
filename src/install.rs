@@ -14,7 +14,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const SKILL: &str = include_str!("../integrations/claude-code/skills/grepum/SKILL.md");
+const REQ_SKILL: &str = include_str!("../integrations/claude-code/skills/grepum-requirements/SKILL.md");
 const AGENT: &str = include_str!("../integrations/claude-code/agents/code-navigator.md");
+/// Files installed under the Claude Code directory.
+const FILES: &[(&str, &str)] = &[
+    ("skills/grepum/SKILL.md", SKILL),
+    ("skills/grepum-requirements/SKILL.md", REQ_SKILL),
+    ("agents/code-navigator.md", AGENT),
+];
 const MARKER: &str = "<!-- installed by grepum; `grepum uninstall claude` removes it -->";
 const HOOK_MATCHER: &str = "startup|resume|clear|compact";
 
@@ -186,7 +193,7 @@ pub fn install_claude(out: &mut impl Write, cwd: &Path, opts: &Options) -> Resul
     let pre = if opts.dry_run { "would " } else { "" };
     writeln!(out, "Claude Code ({} scope): {}", if opts.scope == Scope::User { "user" } else { "project" }, dir.display())?;
 
-    for (rel, body) in [("skills/grepum/SKILL.md", SKILL), ("agents/code-navigator.md", AGENT)] {
+    for (rel, body) in FILES {
         let path = dir.join(rel);
         match put_file(&path, body, opts)? {
             FileAction::Created => writeln!(out, "  {pre}create  {rel}")?,
@@ -236,7 +243,7 @@ pub fn uninstall_claude(out: &mut impl Write, cwd: &Path, opts: &Options) -> Res
     let dir = claude_dir(opts.scope, cwd)?;
     let pre = if opts.dry_run { "would " } else { "" };
     writeln!(out, "Claude Code ({} scope): {}", if opts.scope == Scope::User { "user" } else { "project" }, dir.display())?;
-    for rel in ["skills/grepum/SKILL.md", "agents/code-navigator.md"] {
+    for (rel, _) in FILES {
         let path = dir.join(rel);
         match std::fs::read_to_string(&path) {
             Ok(text) if text.contains(MARKER) || opts.force => {

@@ -8,6 +8,10 @@ awareness), cached by **git object id** inside
 your repository's own `.git` directory, so every worktree, branch and commit
 shares the work.
 
+It also links **requirements** to that code: write the rules your system must
+follow in Markdown, and agents can search them, see which code and tests carry
+them out, and find what a rule change affects. See [Requirements](#requirements).
+
 ## Install
 
 ```
@@ -57,9 +61,80 @@ grepum summary                   # short orientation for an agent's context
 grepum html --open               # explore the graph in your browser (one offline HTML file)
 grepum html Flask.wsgi_app       # ...starting at one symbol's callers and callees
 grepum hooks install             # keep the graph warm after commit/checkout/merge/rebase
+
+grepum req list                  # requirements: areas, or the rules of an area
+grepum req find overtime premium # search rules; each hit has its full sentence and coverage
+grepum req impact <id>           # rules, code and tests a rule change affects
+grepum req check                 # uncovered, stale and broken links (exit 1: use it in CI)
+grepum doc find rollout plan     # search the other Markdown: plans, decisions, guides
 ```
 
 Any command takes `--json`.
+
+Which command for which question:
+
+| Question | Command | Searches |
+|---|---|---|
+| Where or how is it done? | `grepum find` | code only |
+| What must the system do? | `grepum req find` | requirements only |
+| Why, or what is planned? | `grepum doc find` | other Markdown only |
+
+After that, `show`, `refs`, `log`, `diff`, `--rev` and `--json` work on all of
+them: `grepum show` takes a symbol, a requirement id or any `path:line`.
+
+## Requirements
+
+A requirement is a heading, an id, and one sentence, in any Markdown file:
+
+```markdown
+## Overtime premium
+`req~payroll.overtime.premium~2`
+
+WHEN an employee's weekly hours exceed the contractual threshold,
+the payroll engine SHALL pay the premium rate on the excess hours.
+
+- Valid: 2026-01-01..
+- Source: Collective agreement 2026, section 7
+- Depends: req~payroll.time.weekly-hours~1
+- Cases: cases/overtime-2026.csv
+```
+
+The sentence follows [EARS](https://en.wikipedia.org/wiki/Easy_Approach_to_Requirements_Syntax),
+a convention for writing requirements in plain English with `WHILE`, `WHEN`,
+`IF ... THEN` and `SHALL`. The id is `req~<name>~<revision>`. All fields are
+optional. Code and tests point back with a tag in a comment above them:
+
+```ts
+// [impl->req~payroll.overtime.premium~2]
+export function overtimePremium(hours: Decimal, contract: Contract) { ... }
+
+// [test->req~payroll.overtime.premium~2]
+it('pays the premium above the threshold', () => { ... })
+```
+
+That's the whole language; `grepum req guide` prints it with every field. There
+is nothing to configure: the Markdown is the source of truth, and the links are
+part of the same cached graph as the code, for every worktree and commit.
+
+- **From rule to code and back.** `grepum show 'req~payroll.overtime.premium~2'`
+  prints the rule with its code, tests, dependent rules and documents that
+  mention it. `grepum show overtimePremium` names the rules it implements.
+- **Rules change.** When a rule's meaning changes, raise its revision. `grepum
+  req check` then lists every tag and dependency still written for the old
+  one. `grepum req impact` shows what builds on a rule before you touch it.
+- **Rules have dates.** Two revisions can be in force side by side, each with
+  its own `Valid:` range and its own code; `--on 2025-06-30` searches the rules
+  of that day. `req check` reports ranges that overlap.
+- **CI.** `grepum req check` exits with 1 when a rule has no code or test, a
+  tag is stale, or a reference is broken. `Status: draft` exempts a rule that
+  isn't built yet; `Needs: none` one that needs no code, such as a definition.
+
+What it doesn't do: a tag is a claim, not proof that the code is right (tests
+are), and nothing can point out a law that nobody wrote down. Tags are read in
+the languages grepum parses (Python, TypeScript/JavaScript, Rust, Go, C/C++).
+
+grepum's own rules for this feature are in
+[`docs/requirements/`](docs/requirements/requirements-engine.md).
 
 ## Explore it in a browser
 
@@ -97,6 +172,14 @@ scroll to zoom; links like `graph.html#focus=Flask.wsgi_app` reopen a view.
    files; only those are hashed and parsed, then the graph is re-linked. The
    overlay is keyed by the exact dirty state and lives in the worktree's
    private git dir.
+
+Markdown files take the same path: sections, requirements and links are facts
+per blob, linked per tree, but kept apart from the code graph, so they never
+show up in or change the result of a code query.
+
+The 50 most recently used graphs are kept; older ones are relinked from L1 in
+milliseconds when asked for. Caches of other grepum versions go after 14 idle
+days, and `grepum clear` removes everything, in every worktree.
 
 <img src="docs/explainer/history.png" alt="History without checkout: across a timeline of commits only the changed file versions are read, and one symbol's lifeline shows it added, changed, moved and deleted. grepum log &lt;symbol&gt;." width="840">
 
@@ -139,10 +222,20 @@ not proof there are no other uses.
 
 ## Claude Code
 
-`grepum install claude` installs a skill, a read-only `code-navigator`
-subagent and a session-start hook. Your existing `settings.json` is merged,
+`grepum install claude` installs two skills (`grepum` for code,
+`grepum-requirements` for rules), a read-only `code-navigator` subagent and a
+session-start hook, which also tells Claude when a repository has requirements. Your existing `settings.json` is merged,
 not replaced, and `uninstall` restores it. The same files are packaged as a
 plugin in `integrations/claude-code/`; see its README.
+
+For other agents, add this to the project's `AGENTS.md`:
+
+```markdown
+The rules this system must follow are requirements, searched with `grepum req`.
+Before changing behaviour run `grepum req list` and `grepum req find <words>`.
+Tag code and tests with the rule they carry out, and finish with
+`grepum req check <area>`. `grepum req guide` explains the format.
+```
 
 ## Benchmarks
 
@@ -245,6 +338,31 @@ mostly calls on values typed only by context (`(c) => c.get(...)`). A name
 search can't miss those, so for a rename, check grepum's answer with grep. A
 single grep call is faster (8-15 ms against grepum's 23-39 ms).
 
+### Requirements
+
+Generated payroll rules, 60 sampled questions per size; tokens as above
+([method and all numbers](benchmark/results/requirements.md)):
+
+| rules | find a rule: `req find` | grep + read the right file | see what's stale: `req check` | grep all tags and ids |
+|---:|---:|---:|---:|---:|
+| 100 | 548 | 740 | 1,216 | 1,815 |
+| 400 | 563 | 2,270 | 1,267 | 7,370 |
+| 1,200 | 602 | 6,646 | 1,340 | 23,597 |
+| 2,100 | 602 | 11,020 | 1,316 | 41,373 |
+
+The rule asked for was the first hit in 236 of 240 searches. `req impact` found
+exactly the right dependents every time in one call; grep needs a call per rule
+(2-3, at most 11) and reads slightly less. Every command takes under 45 ms.
+
+**With agents, it made no difference on a small task.** Claude Sonnet 5.5 built
+a feature governed by 15 of 1,200 rules and adapted code to a changed rule,
+three times with grepum and three times with grep and file reads. All runs
+passed all 24 hidden checks, with about the same tokens (73k each), after a
+first round in which grepum cost 16% more and we changed `req list` because of
+it. [Details and the agents' own verdicts](benchmark/results/requirements-agents.md).
+Rules that sit in well-named files are easy to find without a tool; expect the
+benefit to come from size, changes over time and `req check` in CI.
+
 ### Running it
 
 ```
@@ -252,6 +370,7 @@ cargo build --release
 python3 benchmark/generate.py   # writes the synthetic projects + ground truth (not committed)
 python3 benchmark/bench.py --graphify $(which graphify)   # --set synthetic|real|all
 python3 benchmark/vs_grep.py    # grepum vs grep (hono's callers are scored if benchmark/ts/run.sh ran first)
+python3 benchmark/requirements.py   # grepum req vs grep on 100-2,100 generated rules
 python3 benchmark/charts.py     # redraws the charts above
 ```
 
@@ -265,6 +384,11 @@ and tool versions.
 ## Status
 
 MVP. Known gaps and planned work are in [ROADMAP.md](ROADMAP.md).
+
+## Working on grepum
+
+[AGENTS.md](AGENTS.md) describes the code's structure and what has to change
+together, for people and coding agents.
 
 ## Releasing
 

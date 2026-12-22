@@ -12,6 +12,7 @@ mod query;
 mod refs;
 mod show;
 mod snapshot;
+mod spec;
 mod store;
 mod upgrade;
 
@@ -128,6 +129,17 @@ enum Cmd {
         #[arg(short = 'n', long, default_value_t = 10)]
         limit: usize,
     },
+    /// Requirements: the rules the system must follow, written in Markdown and
+    /// linked to code and tests. `grepum req guide` shows the format.
+    Req {
+        #[command(subcommand)]
+        cmd: ReqCmd,
+    },
+    /// Documentation: search the repository's other Markdown (plans, decisions, guides).
+    Doc {
+        #[command(subcommand)]
+        cmd: DocCmd,
+    },
     /// Compact neighbourhood of the best matches, sized for an agent prompt.
     Context {
         query: Vec<String>,
@@ -200,6 +212,57 @@ enum Cmd {
     Facts { file: PathBuf },
 }
 
+#[derive(Subcommand)]
+enum ReqCmd {
+    /// Search requirements by meaning-carrying words; prints each rule's sentence and coverage.
+    Find {
+        #[arg(required = true)]
+        query: Vec<String>,
+        #[arg(short, long, default_value_t = 8)]
+        limit: usize,
+        /// Only rules that apply on this day (YYYY-MM-DD).
+        #[arg(long)]
+        on: Option<String>,
+        /// Leave out rules with this word in their name or title (repeatable): `--not apprentices`.
+        #[arg(long)]
+        not: Vec<String>,
+    },
+    /// The requirements of one or more areas (`payroll.overtime`), each with its
+    /// sentence; without an area, one line each. Large sets are summed up by area.
+    List {
+        areas: Vec<String>,
+        /// One line per requirement, however many there are.
+        #[arg(long)]
+        all: bool,
+        /// Leave out rules with this word in their name or title (repeatable): `--not apprentices`.
+        #[arg(long)]
+        not: Vec<String>,
+        /// Only rules that apply on this day (YYYY-MM-DD).
+        #[arg(long)]
+        on: Option<String>,
+    },
+    /// What a change to a requirement affects: the requirements that depend on it, with their code and tests.
+    Impact {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Find rules without code or tests, stale tags, broken references and malformed requirements. Exits 1 on errors.
+    Check { areas: Vec<String> },
+    /// How to write, link and change requirements.
+    Guide,
+}
+
+#[derive(Subcommand)]
+enum DocCmd {
+    /// Search Markdown sections that aren't requirements.
+    Find {
+        #[arg(required = true)]
+        query: Vec<String>,
+        #[arg(short, long, default_value_t = 8)]
+        limit: usize,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Target {
     /// Claude Code skill, subagent and SessionStart hook.
@@ -227,6 +290,65 @@ fn with_stdin(targets: Vec<String>) -> (Vec<String>, bool) {
         }
     }
     (args, piped)
+}
+
+/// The requirements and document sections named by `args` (`req~name[~rev]`, a
+/// requirement's bare name when no symbol has it, `file.md:12`), and the other args.
+fn spec_targets(g: &graph::Graph, toplevel: &str, args: Vec<String>) -> Result<(Vec<u32>, Vec<String>)> {
+    let (mut items, mut rest) = (vec![], vec![]);
+    for arg in args {
+        let a = arg.trim();
+        if a.starts_with(spec::id::PREFIX) && !a.contains(char::is_whitespace) {
+            items.extend(requirement(g, a)?);
+            continue;
+        }
+        let place = a.split_whitespace().find_map(|t| {
+            let t = t.replace('\\', "/");
+            let t = t.strip_prefix(toplevel).map(|p| p.trim_start_matches('/')).unwrap_or(&t).trim_start_matches("./").to_string();
+            let (path, line) = t.split_once(':')?;
+            let digits: String = line.chars().take_while(|c| c.is_ascii_digit()).collect();
+            g.spec.at_line(g.spec.file(path)?, digits.parse().ok()?)
+        });
+        if let Some(i) = place {
+            items.push(i);
+        } else if query::resolve_symbol(g, a).is_empty() {
+            match spec::id::parse_query(a).map(|r| g.spec.resolve(&r)).filter(|v| !v.is_empty()) {
+                Some(v) => items.extend(v),
+                None => rest.push(arg),
+            }
+        } else {
+            rest.push(arg);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|i| seen.insert(*i));
+    Ok((items, rest))
+}
+
+/// The revisions of a requirement as named by the user.
+fn requirement(g: &graph::Graph, name: &str) -> Result<Vec<u32>> {
+    let Some(r) = spec::id::parse_query(name) else { bail!("{name:?} isn't a requirement id (`req~area.rule~1`)") };
+    let found = g.spec.resolve(&r);
+    if !found.is_empty() {
+        return Ok(found);
+    }
+    let ids = |v: Vec<u32>| v.into_iter().filter_map(|i| g.spec.req(i)).map(|r| r.id()).collect::<Vec<_>>();
+    let other = ids(g.spec.resolve(&facts::ReqRef { rev: None, ..r.clone() }));
+    if !other.is_empty() {
+        bail!("no revision {} of req~{}; there is {}", r.rev.unwrap_or(0), r.name, other.join(", "));
+    }
+    let wanted = query::words(&r.name);
+    let mut near: Vec<(usize, u32)> =
+        g.spec.reqs().map(|(i, q)| (query::words(&q.name).iter().filter(|w| wanted.contains(w)).count(), i)).filter(|(n, _)| *n > 0).collect();
+    near.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    match near.is_empty() {
+        true => bail!("no requirement req~{} (try `grepum req find <words>` or `grepum req list`)", r.name),
+        false => bail!("no requirement req~{}; did you mean:\n  {}", r.name, ids(near.into_iter().take(5).map(|(_, i)| i).collect()).join("\n  ")),
+    }
+}
+
+fn day(on: Option<&str>) -> Result<Option<String>> {
+    on.map(|d| spec::markdown::parse_date(d).ok_or_else(|| anyhow::anyhow!("--on {d:?} isn't a date (YYYY-MM-DD)"))).transpose()
 }
 
 /// Deleted symbols ranked by how well their names match the query words.
@@ -305,6 +427,10 @@ fn run() -> Result<()> {
 fn run_cmd(out: &mut impl Write) -> Result<()> {
     let cli = Cli::parse();
     rayon::ThreadPoolBuilder::new().stack_size(16 << 20).build_global().ok();
+    if let Cmd::Req { cmd: ReqCmd::Guide } = &cli.cmd {
+        write!(out, "{}", include_str!("spec/guide.txt"))?;
+        return Ok(());
+    }
     if let Cmd::Facts { file } = &cli.cmd {
         let lang = facts::Lang::from_path(&file.to_string_lossy()).ok_or_else(|| anyhow::anyhow!("unsupported file type"))?;
         let f = extract::extract(lang, &std::fs::read(file)?);
@@ -397,6 +523,10 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
             if !hubs.is_empty() {
                 writeln!(out, "  most-called: {}", hubs.join(", "))?;
             }
+            if let Some(line) = spec::query::summary(&g.spec) {
+                writeln!(out, "  {line}")?;
+                writeln!(out, "  before changing behaviour, look up the rule: grepum req list | req find <words> | show <req id> | req check")?;
+            }
             writeln!(out, "  query it: grepum find <words> | callers <Symbol> | callees <Symbol> | context <words> | diff <rev>")?;
         }
         Cmd::Find { query, limit, history } => {
@@ -413,6 +543,13 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                         .collect(),
                 ))?;
             } else {
+                if hits.is_empty() {
+                    let reqs: Vec<u32> = s.graph.spec.reqs().map(|(i, _)| i).collect();
+                    let n = spec::query::search(&s.graph.spec, &mut spec::query::Text::new(&repo, rev), &reqs, &query.join(" "), usize::MAX).len();
+                    if n > 0 {
+                        writeln!(out, "no code matches; {n} requirement(s) do: grepum req find {}", query.join(" "))?;
+                    }
+                }
                 for (_, d) in hits {
                     let def = &s.graph.defs[d as usize];
                     let tags = if def.attrs.is_empty() { String::new() } else { format!("  [{}]", def.attrs.join(", ")) };
@@ -520,6 +657,17 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                 .collect::<Result<_>>()?;
             let s = snapshot(&repo, &store, rev, false)?;
             let g = &s.graph;
+            let toplevel = repo.toplevel.to_string_lossy().replace('\\', "/");
+            let (items, _) = spec_targets(g, &toplevel, vec![symbol.clone()])?;
+            if !items.is_empty() {
+                let mut text = spec::query::Text::new(&repo, rev);
+                if cli.json {
+                    print_json(out, &serde_json::Value::Array(items.iter().map(|i| spec::query::refs_json(g, &mut text, *i)).collect()))?;
+                } else {
+                    items.iter().try_for_each(|i| spec::query::print_refs(out, g, &mut text, *i))?;
+                }
+                return Ok(());
+            }
             let targets = query::resolve_symbol(g, symbol);
             if targets.is_empty() {
                 bail!("no symbol named {symbol:?} (try `grepum find <words>`, or `grepum outline <Type>` for its fields)");
@@ -537,6 +685,8 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
             let s = snapshot(&repo, &store, rev, false)?;
             let (args, piped) = with_stdin(targets);
             let toplevel = repo.toplevel.to_string_lossy().replace('\\', "/");
+            let (items, args) = spec_targets(&s.graph, &toplevel, args)?;
+            let mut text = spec::query::Text::new(&repo, rev);
             let (picked, missing) = show::targets(&s.graph, &toplevel, &args, limit);
             if !piped {
                 // Piped text is mostly lines without a location; skipping those is expected.
@@ -544,14 +694,25 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                     eprintln!("grepum: no definition for {m:?}");
                 }
             }
-            if picked.defs.is_empty() {
+            if picked.defs.is_empty() && items.is_empty() {
                 bail!("nothing to show (try `grepum find <words>`)");
             }
             let opts = show::Options { max_lines, line_numbers: !no_line_numbers, callees };
             let mut src = show::Source::new(&repo, rev);
             if cli.json {
-                print_json(out, &show::json(&s.graph, &mut src, &picked, &opts))?;
+                let mut all: Vec<serde_json::Value> = items.iter().map(|i| spec::query::show_json(&s.graph, &mut text, *i)).collect();
+                all.extend(show::json(&s.graph, &mut src, &picked, &opts).as_array().cloned().unwrap_or_default());
+                print_json(out, &serde_json::Value::Array(all))?;
             } else {
+                for (n, i) in items.iter().enumerate() {
+                    if n > 0 {
+                        writeln!(out)?;
+                    }
+                    spec::query::print_show(out, &s.graph, &mut text, *i)?;
+                }
+                if !items.is_empty() && !picked.defs.is_empty() {
+                    writeln!(out)?;
+                }
                 show::print(out, &s.graph, &mut src, &picked, &opts)?;
             }
         }
@@ -559,6 +720,18 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
             let s = snapshot(&repo, &store, rev, false)?;
             let (args, piped) = with_stdin(targets);
             let toplevel = repo.toplevel.to_string_lossy().replace('\\', "/");
+            let as_doc = |a: &str| s.graph.spec.file(a.trim().trim_start_matches("./").split(':').next().unwrap_or(""));
+            let (docs, args): (Vec<String>, Vec<String>) = args.into_iter().partition(|a| as_doc(a).is_some());
+            let docs: Vec<u32> = docs.iter().filter_map(|a| as_doc(a)).collect();
+            if args.is_empty() && !docs.is_empty() && cli.json {
+                return print_json(out, &serde_json::Value::Array(docs.iter().map(|f| spec::query::outline_json(&s.graph, *f)).collect()));
+            }
+            if !cli.json {
+                docs.iter().try_for_each(|f| spec::query::print_outline(out, &s.graph, *f))?;
+                if args.is_empty() && !docs.is_empty() {
+                    return Ok(());
+                }
+            }
             let (sections, missing) = outline::targets(&s.graph, &toplevel, &args, limit);
             if !piped {
                 for m in &missing {
@@ -574,6 +747,99 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                 print_json(out, &outline::json(&s.graph, &mut src, &sections, &opts))?;
             } else {
                 outline::print(out, &s.graph, &mut src, &sections, &opts)?;
+            }
+        }
+        Cmd::Req { cmd } => {
+            let s = snapshot(&repo, &store, rev, false)?;
+            let g = &s.graph;
+            let mut text = spec::query::Text::new(&repo, rev);
+            let none = "no requirements in this repository; `grepum req guide` shows how to write one";
+            match cmd {
+                ReqCmd::Guide => unreachable!(),
+                ReqCmd::Find { query, limit, on, not } => {
+                    let items = spec::query::select(&g.spec, &[], day(on.as_deref())?.as_deref(), &not);
+                    let q = query.join(" ");
+                    let mut hits: Vec<u32> = spec::query::search(&g.spec, &mut text, &items, &q, usize::MAX).into_iter().map(|(_, i)| i).collect();
+                    let more = hits.len().saturating_sub(limit);
+                    hits.truncate(limit);
+                    if cli.json {
+                        print_json(out, &serde_json::Value::Array(hits.iter().map(|i| spec::query::req_json(g, *i)).collect()))?;
+                    } else if g.spec.reqs().next().is_none() {
+                        writeln!(out, "{none}")?;
+                    } else if hits.is_empty() {
+                        writeln!(out, "no requirement matches {q:?}; `grepum req list` shows all areas")?;
+                    } else {
+                        spec::query::print_reqs(out, g, &hits)?;
+                        if more > 0 {
+                            writeln!(out, "{more} weaker match(es) not shown; add words, or -l {}", limit + more)?;
+                        }
+                    }
+                }
+                ReqCmd::List { areas, all, on, not } => {
+                    let mut items = spec::query::select(&g.spec, &areas, day(on.as_deref())?.as_deref(), &not);
+                    items.sort_by_key(|i| g.spec.req(*i).map(|r| (r.name.clone(), r.rev)));
+                    if cli.json {
+                        print_json(out, &serde_json::Value::Array(items.iter().map(|i| spec::query::req_json(g, *i)).collect()))?;
+                    } else if items.is_empty() {
+                        writeln!(out, "{}", if g.spec.reqs().next().is_none() { none } else { "no requirement matches" })?;
+                    } else if !all && items.len() > spec::query::MAX_LIST {
+                        spec::query::print_areas(out, g, &items)?;
+                    } else if !all && !areas.is_empty() {
+                        spec::query::print_reqs(out, g, &items)?;
+                    } else {
+                        spec::query::print_list(out, g, &items)?;
+                    }
+                }
+                ReqCmd::Impact { ids } => {
+                    let mut start = vec![];
+                    for id in &ids {
+                        for i in requirement(g, id)? {
+                            if !start.contains(&i) {
+                                start.push(i);
+                            }
+                        }
+                    }
+                    if cli.json {
+                        print_json(out, &spec::query::impact_json(g, &mut text, &start))?;
+                    } else {
+                        spec::query::print_impact(out, g, &mut text, &start)?;
+                    }
+                }
+                ReqCmd::Check { areas } => {
+                    let committed: Option<std::collections::HashSet<String>> = match rev {
+                        Some(r) => match repo.tree_of(r)? {
+                            Some(t) => Some(repo.ls_tree(&t)?.into_iter().map(|e| e.path).collect()),
+                            None => None,
+                        },
+                        None => None,
+                    };
+                    let exists = |p: &str| committed.as_ref().map_or_else(|| repo.toplevel.join(p).exists(), |c| c.contains(p));
+                    let findings = spec::query::check(g, &areas, &exists);
+                    if cli.json {
+                        print_json(out, &spec::query::check_json(&findings))?;
+                    } else {
+                        spec::query::print_check(out, g, &areas, &findings)?;
+                    }
+                    if findings.iter().any(|f| f.severity == spec::query::Severity::Error) {
+                        out.flush()?;
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+        Cmd::Doc { cmd: DocCmd::Find { query, limit } } => {
+            let s = snapshot(&repo, &store, rev, false)?;
+            let g = &s.graph;
+            let mut text = spec::query::Text::new(&repo, rev);
+            let items: Vec<u32> = (0..g.spec.items.len() as u32).filter(|i| g.spec.req(*i).is_none()).collect();
+            let q = query.join(" ");
+            let hits: Vec<u32> = spec::query::search(&g.spec, &mut text, &items, &q, limit).into_iter().map(|(_, i)| i).collect();
+            if cli.json {
+                print_json(out, &serde_json::Value::Array(hits.iter().map(|i| spec::query::doc_json(g, &mut text, *i, &q)).collect()))?;
+            } else if hits.is_empty() {
+                writeln!(out, "no document matches {q:?}")?;
+            } else {
+                spec::query::print_docs(out, g, &mut text, &hits, &q)?;
             }
         }
         Cmd::Context { query, symbols } => {
@@ -592,6 +858,11 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                 for (key, sign) in [("symbols_added", "+"), ("symbols_removed", "-")] {
                     for v in d[key].as_array().unwrap() {
                         writeln!(out, "{sign} {:<9} {:<40} {}", v["kind"].as_str().unwrap(), v["symbol"].as_str().unwrap(), v["at"].as_str().unwrap())?;
+                    }
+                }
+                for (key, sign) in [("requirements_added", "+"), ("requirements_changed", "~"), ("requirements_removed", "-")] {
+                    for v in d[key].as_array().unwrap() {
+                        writeln!(out, "{sign} req       {}  {}  {}", v["id"].as_str().unwrap(), v["title"].as_str().unwrap(), v["at"].as_str().unwrap())?;
                     }
                 }
                 for (key, sign) in [("calls_added", "+"), ("calls_removed", "-")] {

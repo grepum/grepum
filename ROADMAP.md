@@ -24,6 +24,14 @@ promised; open an issue if something matters to you.
 - Python decorators as call edges.
 - Community detection (clusters of related symbols) to improve `grepum summary`.
 
+## Requirements
+
+- An `Applies:` field for whom or where a rule holds, to search by. Most agents
+  in the benchmark asked for a way to tell general rules from special ones.
+- Tags in languages grepum doesn't parse (Java, Kotlin, C#, SQL).
+- Links from documents to source files.
+- Requirements in one repository, code in another.
+
 ## Storage and scale
 
 - Pack L1 facts into a single file for very large repositories.
@@ -36,4 +44,5 @@ promised; open an issue if something matters to you.
   accuracy is only scored on the synthetic projects).
 - Agent-outcome benchmark: the same code-navigation questions answered with
   grepum, with graphify and with plain grep, comparing correctness, tokens and
-  time.
+  time. For requirements, a long-running project with many rule changes: the
+  small task in `benchmark/payroll` is too easy to show a difference.

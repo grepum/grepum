@@ -1,0 +1,64 @@
+# Requirements in grepum
+
+A requirement is a rule the system must follow. It lives in any Markdown file
+of the repository; `requirements/<area>.md` is a good place.
+
+## Write one
+
+    ## Overtime premium
+    `req~payroll.overtime.premium~2`
+
+    WHEN an employee's weekly hours exceed the contractual threshold,
+    the payroll engine SHALL pay the premium rate on the excess hours.
+
+    - Valid: 2026-01-01..
+    - Source: Collective agreement 2026, section 7
+    - Depends: req~payroll.time.weekly-hours~1
+    - Cases: cases/overtime-2026.csv
+
+    | hours | threshold | rate  | premium | premium pay |
+    |-------|-----------|-------|---------|-------------|
+    | 45    | 40        | 20.00 | 25%     | 25.00       |
+
+A heading, then the id on its own line, then ONE sentence, then optional fields.
+Anything after that (tables, notes, sub-headings) belongs to the requirement.
+
+Id        `req~<area>.<topic>.<rule>~<revision>`
+Sentence  EARS: `[WHILE <state>,] [WHEN <trigger>,] the <system> SHALL <response>.`
+          for errors: `IF <unwanted condition>, THEN the <system> SHALL <response>.`
+          always true: `The <system> SHALL <response>.`
+
+Fields, all optional:
+Valid     `2026-01-01..`, `..2025-12-31` or `2026-01-01..2026-12-31`
+Source    law, contract or person the rule comes from
+Depends   ids of requirements this one builds on
+Needs     `impl, test` (the default), `impl`, `test` or `none`
+Cases     file with verified examples, relative to this Markdown file
+Status    `draft`: not expected to be implemented yet
+
+## Link code and tests
+
+Put a tag in a comment directly above the function or test:
+
+    // [impl->req~payroll.overtime.premium~2]
+    // [test->req~payroll.overtime.premium~2]
+
+Links go one way, from code to requirement; grepum works out the reverse.
+
+## Change one
+
+Wording only: edit the text, keep the revision.
+Meaning changed: raise the revision (`~2` to `~3`). `grepum req check` then
+lists every tag and dependency still on `~2`; review each, then update it.
+Old rule still needed for past periods: keep both sections, `~2` with
+`Valid: ..2026-12-31` and `~3` with `Valid: 2027-01-01..`, each with its own tags.
+
+## Commands
+
+grepum req find <words> [--on 2026-05-31]   search rules; prints each rule's sentence
+grepum req list [area]                      areas; with areas given, their rules
+        ... --not apprentices               without rules named so (find and list)
+grepum show <id>                            full text, and the code and tests linked to it
+grepum req impact <id>                      rules, code and tests affected by a change
+grepum req check [area]                     missing, stale and broken links; exit 1 on errors
+grepum doc find <words>                     search the other Markdown (plans, decisions)

@@ -15,6 +15,9 @@ pub enum Lang {
     Rust,
     Go,
     Cpp,
+    /// Requirements and documentation (see `spec`). Not a code language: it has
+    /// no `lang::Language` and never enters the code graph.
+    Markdown,
 }
 
 impl Lang {
@@ -40,6 +43,8 @@ pub enum DefKind {
     Object,
     /// A field or property of a type (struct field, class attribute, `self.x`).
     Field,
+    /// A requirement in a Markdown file. Only in facts (for history), never in `Graph::defs`.
+    Requirement,
 }
 
 impl DefKind {
@@ -65,6 +70,7 @@ impl DefKind {
             DefKind::Module => "mod",
             DefKind::Object => "object",
             DefKind::Field => "field",
+            DefKind::Requirement => "req",
         }
     }
 }
@@ -189,4 +195,98 @@ pub struct FileFacts {
     pub bindings: Vec<Binding>,
     pub exports: Vec<Export>,
     pub lines: u32,
+    /// `[impl->req~...]` / `[test->req~...]` tags in comments.
+    pub tags: Vec<Tag>,
+    /// Markdown files only.
+    pub doc: Option<DocFacts>,
+}
+
+/// A requirement named somewhere: `req~payroll.overtime.premium~2`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ReqRef {
+    pub name: String,
+    /// None when the revision was left out.
+    pub rev: Option<u32>,
+    pub line: u32,
+}
+
+/// What a requirement can ask to be covered by, and what a code tag claims.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Coverage {
+    Impl,
+    Test,
+}
+
+impl Coverage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Coverage::Impl => "impl",
+            Coverage::Test => "test",
+        }
+    }
+}
+
+/// `[impl->req~name~rev]` in a code comment.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Tag {
+    pub kind: Coverage,
+    pub req: ReqRef,
+    /// Line of the code the tag stands for: what follows the comment, or the tag's own line.
+    pub at: u32,
+    /// The definition it stands for (index in the file), if any.
+    pub def: Option<u32>,
+}
+
+/// What a Markdown file holds.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct DocFacts {
+    pub sections: Vec<Section>,
+    /// Requirement ids mentioned in prose, by section index.
+    pub mentions: Vec<(u32, ReqRef)>,
+    /// Relative links as written (`../a.md#b`), by section index, with their line.
+    pub links: Vec<(u32, String, u32)>,
+    /// (line, requirement name if known, message)
+    pub problems: Vec<(u32, Option<String>, String)>,
+}
+
+/// A heading and the text below it; a requirement when an id follows the heading.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Section {
+    pub title: String,
+    /// Enclosing headings, outermost first.
+    pub parents: Vec<String>,
+    pub level: u8,
+    /// Anchor GitHub gives the heading.
+    pub slug: String,
+    pub line: u32,
+    /// Last line of its own text, before the next section.
+    pub own_end: u32,
+    /// Last line including subsections.
+    pub end_line: u32,
+    pub req: Option<Req>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Req {
+    pub name: String,
+    pub rev: u32,
+    /// The EARS sentence.
+    pub statement: String,
+    /// First and last day it applies (ISO dates); None = open.
+    pub valid: (Option<String>, Option<String>),
+    pub source: Option<String>,
+    pub depends: Vec<ReqRef>,
+    pub needs: Vec<Coverage>,
+    /// Files with verified examples, relative to the Markdown file.
+    pub cases: Vec<String>,
+    /// `Status: draft`: not expected to be covered yet.
+    pub draft: bool,
+    /// Fingerprint of the text, whitespace ignored.
+    pub body: u64,
+}
+
+impl Req {
+    pub fn id(&self) -> String {
+        format!("req~{}~{}", self.name, self.rev)
+    }
 }

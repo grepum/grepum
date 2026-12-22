@@ -286,6 +286,9 @@ pub fn print(out: &mut impl Write, g: &Graph, src: &mut Source, picked: &Picked,
             head.push_str(&format!("  (called by {})", g.defs[c as usize].qual));
         }
         writeln!(out, "{head}")?;
+        for tag in crate::spec::query::tags_of(g, s.def) {
+            writeln!(out, "  {tag}")?;
+        }
         let width = s.end.to_string().len();
         let gutter = |n: Option<u32>| match (opts.line_numbers, n) {
             (false, _) => String::new(),
@@ -327,6 +330,7 @@ pub fn json(g: &Graph, src: &mut Source, picked: &Picked, opts: &Options) -> Val
                 "symbol": def.qual, "kind": def.kind.label(), "file": g.files[def.file as usize].path,
                 "line": s.start, "end_line": s.end, "code": code.join("\n"), "omitted": omitted,
                 "declared_at": s.declared_at.map(|x| query::loc(g, x)),
+                "requirements": crate::spec::query::tags_of(g, s.def),
                 "called_by": caller.map(|c| g.defs[c as usize].qual.clone()),
             }))
         })

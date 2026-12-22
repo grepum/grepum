@@ -260,7 +260,11 @@ fn diff_commit(c: &Commit, facts: &HashMap<String, Arc<FileFacts>>) -> Vec<Delta
 }
 
 /// `Name`, `Owner.name`, `Owner::name` or a dotted suffix of the qualified name.
+/// A requirement only by its full name, with or without `req~` and revision.
 pub fn matches(e: &Event, query: &str) -> bool {
+    if e.kind == DefKind::Requirement.label() {
+        return crate::spec::id::parse_query(query).is_some_and(|r| r.name == e.name);
+    }
     let q = query.replace("::", ".");
     e.qual == q || e.name == q || e.qual.ends_with(&format!(".{q}"))
 }
@@ -272,7 +276,7 @@ pub fn deleted<'a>(h: &'a History, current: &HashSet<String>) -> Vec<&'a Event> 
     // Events are newest first; the first removal seen per symbol is its latest.
     // A later re-add (seen earlier in this walk) means it isn't deleted.
     let mut readded: HashSet<(&str, &str)> = HashSet::new();
-    for e in &h.events {
+    for e in h.events.iter().filter(|e| e.kind != DefKind::Requirement.label()) {
         let key = (e.qual.as_str(), e.kind);
         match e.change {
             Change::Added | Change::Moved | Change::Modified => {

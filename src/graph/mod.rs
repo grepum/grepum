@@ -75,6 +75,8 @@ pub struct Graph {
     /// importer file -> imported file
     pub imports: Vec<(u32, u32)>,
     pub stats: Stats,
+    /// Requirements and documentation, and their links to `files`/`defs`.
+    pub spec: crate::spec::Spec,
 }
 
 impl Graph {
@@ -91,8 +93,12 @@ pub struct Input {
     pub facts: Arc<FileFacts>,
 }
 
+// [impl->req~grepum.req.isolation~1]
 /// Link a snapshot. `project` holds the non-source files languages read to
 /// resolve imports (see `lang::is_project_file`).
 pub fn build(inputs: Vec<Input>, project: &[(String, Vec<u8>)]) -> Graph {
-    resolve::link(inputs, project)
+    let (docs, code): (Vec<Input>, Vec<Input>) = inputs.into_iter().partition(|i| i.facts.lang == Lang::Markdown);
+    let mut graph = resolve::link(&code, project);
+    graph.spec = crate::spec::link(&docs, &code, &graph.files);
+    graph
 }

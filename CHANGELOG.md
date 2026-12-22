@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0
+
+- **Requirements** (`grepum req`): write the rules a system must follow as
+  Markdown sections with an id (`req~payroll.overtime.premium~2`) and one EARS
+  sentence, and tag code and tests with `[impl->...]` / `[test->...]` comments.
+  - `req list` shows areas or their rules, `req find` searches (`--on <date>`,
+    `--not <word>`), `req impact` follows dependencies to code and tests,
+    `req check` reports uncovered, stale, overlapping and broken ones (exit 1),
+    `req guide` prints the format.
+  - `show`, `refs`, `log`, `diff`, `outline`, `context`, `summary`, `export`,
+    `--rev` and `--json` know requirements. The code graph and all code queries
+    are unchanged: identical on flask, hono, ripgrep, fzf and leveldb.
+  - No new dependencies: ids, fields and tags are read by a small parser.
+- **`grepum doc find`**: search the repository's other Markdown by section.
+- **Claude Code**: a second skill, `grepum-requirements`. Run `grepum install
+  claude` again to get it.
+- **The cache no longer grows without limit**: the 50 most recently used graphs
+  are kept, and caches of other grepum versions are removed after 14 idle days.
+- `grepum clear` also deletes the private caches of all other worktrees.
+- `AGENTS.md`: how the code is organised and what has to change together.
+- **Benchmarks** (`benchmark/requirements.py`): `grepum req` against grep on up
+  to 2,100 rules, and an agent task with and without it.
+
 ## 0.5.2
 
 - **Dependency security & audit updates**:

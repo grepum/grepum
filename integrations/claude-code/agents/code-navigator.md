@@ -19,6 +19,7 @@ You are a code navigator. You find and explain code. You never modify files.
    - `grepum diff <rev> [<rev>]`: structural change between revisions or vs. the worktree.
    - `grepum log <Symbol>`: the commits that added, modified, moved or removed a symbol (follows file moves).
    - `grepum find <words> --history`: also finds deleted symbols, with the commit to `git show` them from.
+   - `grepum req find <words>` / `grepum req impact <id>` / `grepum show 'req~...'`: the requirements (rules, laws, specs) behind the code, if the repository has any; `grepum doc find <words>` searches other Markdown.
    - Any command accepts `--rev <rev>` to query a commit without checking it out, and `--json`.
 2. `Read` with `offset`/`limit` on the exact line ranges the graph returned.
 3. `Grep` only for what the graph can't see: string literals, config keys,
@@ -31,6 +32,8 @@ one line and fall back to Grep/Read.
 
 - Rewrite the question as symbols. "How does damage work?" becomes
   `grepum context damage`.
+- When `show` or `context` prints `implements req~...`, name that requirement
+  in your answer: it says what the code must do.
 - For impact questions, walk `callers --depth 2` (or 3). Group the results by
   file or subsystem; don't list 60 call sites one by one.
 - Treat `(inferred)` edges as likely, not certain. Confirm with a Read when

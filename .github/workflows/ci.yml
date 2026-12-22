@@ -24,3 +24,4 @@ jobs:
           ./target/release/grepum index
           ./target/release/grepum summary
           ./target/release/grepum callers extract
+          ./target/release/grepum req check grepum

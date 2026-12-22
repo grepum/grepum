@@ -35,12 +35,16 @@ pub fn support(lang: Lang) -> &'static dyn Language {
         Lang::Rust => &rust::Rust,
         Lang::Go => &go::Go,
         Lang::Cpp => &cpp::Cpp,
+        Lang::Markdown => unreachable!("Markdown files are read by `spec`, not by a code language"),
     }
 }
 
 /// The language of a source file, by extension.
 pub fn of_path(path: &str) -> Option<Lang> {
     let ext = path.rsplit_once('.')?.1;
+    if matches!(ext, "md" | "markdown") {
+        return Some(Lang::Markdown);
+    }
     ALL.iter().find_map(|l| l.lang_of_extension(ext))
 }
 

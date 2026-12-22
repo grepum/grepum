@@ -239,6 +239,7 @@ pub fn export(g: &Graph) -> Value {
             "kind": format!("{:?}", e.kind).to_lowercase(), "confidence": format!("{:?}", e.conf).to_lowercase(), "line": e.line
         })).collect::<Vec<_>>(),
         "imports": g.imports.iter().map(|(a, b)| json!([g.files[*a as usize].path, g.files[*b as usize].path])).collect::<Vec<_>>(),
+        "requirements": g.spec.reqs().map(|(i, _)| crate::spec::query::req_json(g, i)).collect::<Vec<_>>(),
         "stats": {"refs": g.stats.refs, "exact": g.stats.exact, "inferred": g.stats.inferred, "ambiguous": g.stats.ambiguous, "unresolved": g.stats.unresolved},
     })
 }
@@ -254,6 +255,9 @@ pub fn context(g: &Graph, idx: &Index, query: &str, max_symbols: usize) -> Strin
         let def = &g.defs[d as usize];
         let tags = if def.attrs.is_empty() { String::new() } else { format!("  [{}]", def.attrs.join(", ")) };
         out.push_str(&format!("{} {}  {}-{}{tags}\n", def.kind.label(), def.qual, loc(g, d), def.end_line));
+        for tag in crate::spec::query::tags_of(g, d) {
+            out.push_str(&format!("  {tag}\n"));
+        }
         let mut seen = BTreeSet::new();
         for h in walk(g, idx, &[d], 1, true).iter().take(8) {
             let (n, at) = hop_label(g, h);
@@ -312,5 +316,7 @@ pub fn diff(a: &Graph, b: &Graph) -> Value {
     let eb = edge_keys(b);
     let calls_added: Vec<Value> = eb.difference(&ea).map(|(f, t)| json!({"from": f, "to": t})).collect();
     let calls_removed: Vec<Value> = ea.difference(&eb).map(|(f, t)| json!({"from": f, "to": t})).collect();
-    json!({"symbols_added": added, "symbols_removed": removed, "calls_added": calls_added, "calls_removed": calls_removed})
+    let (reqs_added, reqs_changed, reqs_removed) = crate::spec::query::diff(a, b);
+    json!({"symbols_added": added, "symbols_removed": removed, "calls_added": calls_added, "calls_removed": calls_removed,
+           "requirements_added": reqs_added, "requirements_changed": reqs_changed, "requirements_removed": reqs_removed})
 }

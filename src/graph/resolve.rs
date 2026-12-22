@@ -63,8 +63,8 @@ fn qual_segments(q: &str) -> Vec<&str> {
     q.split("::").flat_map(|s| s.split('.')).filter(|s| !s.is_empty()).collect()
 }
 
-pub(super) fn link(inputs: Vec<Input>, project: &[(String, Vec<u8>)]) -> Graph {
-    let mut r = Resolver::new(&inputs, project);
+pub(super) fn link(inputs: &[Input], project: &[(String, Vec<u8>)]) -> Graph {
+    let mut r = Resolver::new(inputs, project);
     r.build_contexts();
     r.resolve_inherits();
     let per_file: Vec<(Vec<Edge>, Stats)> = (0..inputs.len()).into_par_iter().map(|fi| r.resolve_file(fi as u32)).collect();
@@ -111,7 +111,7 @@ pub(super) fn link(inputs: Vec<Input>, project: &[(String, Vec<u8>)]) -> Graph {
         }
     }
     imports.sort();
-    Graph { files: r.files, defs: r.defs, edges, imports, stats }
+    Graph { files: r.files, defs: r.defs, edges, imports, stats, spec: Default::default() }
 }
 
 impl<'a> Resolver<'a> {
