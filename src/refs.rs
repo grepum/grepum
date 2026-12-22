@@ -1,7 +1,7 @@
 //! `grepum refs`: every place that uses a symbol, by the graph. Calls and
 //! constructions, subclasses, type uses (signatures, annotations, generic
-//! arguments, struct literals) and member accesses (reads, writes, a method
-//! passed as a value). One line per site with its source text, so the output
+//! arguments, struct literals), member accesses (reads, writes) and functions
+//! used as values (callbacks, registries). One line per site with its source text, so the output
 //! pipes into `grepum show -`.
 
 use crate::facts::DefKind;
@@ -25,7 +25,8 @@ pub enum Use {
     Inherit,
     Type,
     Field,
-    /// A function or method referenced without calling it (a callback).
+    /// A function or method referenced without calling it (a callback, an entry
+    /// in a list or object of functions), or an object of functions used as a value.
     Value,
 }
 
@@ -67,6 +68,7 @@ pub fn sites(g: &Graph, idx: &Index, targets: &[u32], only: &[Use]) -> Vec<Site>
                 EdgeKind::Call if target.kind.is_type() => Use::New,
                 EdgeKind::Call => Use::Call,
                 EdgeKind::Inherit => Use::Inherit,
+                EdgeKind::Ref if target.kind == DefKind::Object => Use::Value,
                 EdgeKind::Ref if target.kind.is_type() => Use::Type,
                 EdgeKind::Ref if target.kind == DefKind::Field => Use::Field,
                 EdgeKind::Ref => Use::Value,

@@ -235,7 +235,197 @@ fn revisions_may_not_overlap() {
     assert!(r.run(&["req", "check"]).0.contains("already defined"));
 }
 
-// [test->req~grepum.req.impact~1]
+const RULES: &str = r#"{ "requirements": [
+  { "files": "src/rules/*.json", "id": "pay.{key}", "revision": "version",
+    "sentence": ["WHEN {condition}, the engine SHALL {action}.", "The engine SHALL {action}."],
+    "valid": "{from}..{to}", "source": "{sources.law} {sources.section}", "depends": "builtOn",
+    "reviewed": "~{reviews.version} {reviews.date} {reviews.by}" },
+  { "files": ["more/**/list.json"], "rules": "data.rules", "id": "pay.{$key}", "revision": "version", "sentence": "text", "needs": "covered" }
+] }"#;
+const NIGHT: &str = r#"{
+  "key": "night",
+  "version": 2,
+  "title": "Night work",
+  "condition": "a shift is between 23:00 and 06:00.",
+  "action": "pay the night supplement",
+  "sources": [{ "law": "ArbZG", "section": 6 }, { "law": "BUrlG" }],
+  "from": "2026-01-01",
+  "builtOn": ["pay.time.hours~1"],
+  "reviews": [{ "version": 1, "date": "2025-12-01", "by": "Jane Doe" }]
+}"#;
+
+// [test->req~grepum.req.json~1]
+#[test]
+fn rules_in_json_are_requirements_like_any_other() {
+    let r = setup("json");
+    write(&r.0, "grepum.json", RULES);
+    write(&r.0, "src/rules/night.json", NIGHT);
+    write(&r.0, "src/rules/deep/ignored.json", "{}");
+    write(&r.0, "more/a/list.json", "{\n \"data\": { \"rules\": {\n  \"cap\": { \"version\": 1, \"title\": \"Cap\", \"text\": \"The engine SHALL cap pay.\", \"covered\": \"none\" }\n } }\n}\n");
+    write(&r.0, "src/night.ts", "// [impl->req~pay.night~2]\nexport function night() {}\n// [test->req~pay.night~1]\nexport function old() {}\n");
+    let check = |r: &Repo| {
+        assert_eq!(
+            r.ok(&["req", "list", "pay.night", "--all"]),
+            "req~pay.night~2  Night work  src/rules/night.json:1  [impl 1, no test; valid 2026-01-01..; reviewed 2025-12-01 by Jane Doe (STALE: ~1)]\n"
+        );
+        let found = r.ok(&["req", "find", "night", "shift"]);
+        assert!(found.contains("WHEN a shift is between 23:00 and 06:00, the engine SHALL pay the night supplement."), "{found}");
+        let json: serde_json::Value = serde_json::from_str(&r.ok(&["--json", "req", "list", "pay.night"])).unwrap();
+        assert_eq!(json[0]["source"], "ArbZG 6, BUrlG");
+        assert_eq!(json[0]["reviewed"], serde_json::json!({"revision": 1, "date": "2025-12-01", "by": "Jane Doe", "current": false}));
+        // Markdown and JSON depend on each other, and tags go stale the same way.
+        assert!(r.ok(&["req", "impact", "pay.time.hours"]).contains("<- req~pay.night~2  Night work  src/rules/night.json:1"));
+        let (out, _, code) = r.run(&["req", "check"]);
+        assert!(code == 1 && out.contains("src/night.ts:3  test is for ~1, but the requirement is now req~pay.night~2"), "{out}");
+        assert!(r.ok(&["show", "pay.cap"]).contains("more/a/list.json:3"));
+    };
+    check(&r);
+    git(&r.0, &["add", "-A"]);
+    git(&r.0, &["commit", "-qm", "rules"]);
+    check(&r);
+    // An edit to a rule or to the mapping counts at once, and only in the worktree.
+    r.edit("src/rules/night.json", "the night supplement", "30%");
+    assert!(r.ok(&["req", "find", "night"]).contains("SHALL pay 30%."));
+    assert!(r.ok(&["--rev", "HEAD", "req", "find", "night"]).contains("SHALL pay the night supplement."));
+    r.edit("grepum.json", "\"pay.{key}\"", "\"wage.{key}\"");
+    assert!(r.ok(&["req", "list"]).contains("req~wage.night~2"));
+}
+
+// [test->req~grepum.req.json~1]
+#[test]
+fn mistakes_in_json_rules_are_reported_where_they_are() {
+    let r = setup("json-bad");
+    let problems = |files: &[(&str, &str)]| {
+        files.iter().for_each(|(p, t)| write(&r.0, p, t));
+        let (out, _, code) = r.run(&["req", "check"]);
+        assert_eq!(code, 1, "{out}");
+        out
+    };
+    let out = problems(&[("grepum.json", RULES), ("src/rules/a.json", &NIGHT.replace("\"version\": 2,", "")), ("src/rules/b.json", "{\n\"key\": }")]);
+    for want in [
+        "src/rules/a.json:1  rule without the field `version`, needed for its id",
+        "src/rules/b.json:2  not valid JSON",
+        "grepum.json:1  `files: more/**/list.json` matches no file",
+    ] {
+        assert!(out.contains(want), "{want} in:\n{out}");
+    }
+    let out = problems(&[("src/rules/a.json", &NIGHT.replace("\"action\"", "\"act\"")), ("src/rules/b.json", &NIGHT.replace("\"night\"", "\"b\"").replace("2026-01-01", "soon"))]);
+    assert!(out.contains("a.json:1  can't build the sentence: no field `action`") && out.contains("b.json:8  can't read `Valid: soon..`"), "{out}");
+    let out = problems(&[("grepum.json", &RULES.replace("\"revision\"", "\"revison\""))]);
+    assert!(out.contains("grepum.json:2  can't read grepum.json: unknown field `revison`"), "{out}");
+}
+
+// [test->req~grepum.req.review~1]
+#[test]
+fn reviews_belong_to_a_revision() {
+    let r = setup("review");
+    let premium = "- Cases: cases/ot.csv\n";
+    r.edit("requirements/overtime.md", premium, &format!("{premium}- Reviewed: ~2, 2026-12-01, Jane Doe\n"));
+    assert!(r.ok(&["req", "find", "contractual"]).contains("reviewed 2026-12-01 by Jane Doe; depends on"));
+    // Nobody has to use reviews.
+    assert!(r.ok(&["req", "check"]).contains("3 covered, 1 reviewed, 1 draft; 0 error(s), 0 warning(s)"));
+    let (out, _, code) = r.run(&["req", "check", "--reviewed"]);
+    let open: Vec<&str> = out.lines().filter(|l| l.starts_with("error   unreviewed")).collect();
+    assert!(code == 1 && open.len() == 2 && open[0].contains("req~pay.time.hours~1"), "{out}"); // not the draft
+    r.ok(&["req", "check", "--reviewed", "pay.nothing"]);
+    let list = r.ok(&["req", "list", "--unreviewed"]);
+    assert!(list.lines().count() == 3 && !list.contains("premium~2"), "{list}");
+    assert!(!r.ok(&["req", "find", "premium", "--unreviewed"]).contains("premium~2"));
+    // A new revision needs a new review.
+    r.edit("requirements/overtime.md", "`req~pay.overtime.premium~2`", "`req~pay.overtime.premium~3`");
+    let out = r.run(&["req", "check"]).0;
+    assert!(out.contains("warning stale-review") && out.contains("Jane Doe reviewed ~2 on 2026-12-01; have ~3 reviewed"), "{out}");
+    assert!(r.run(&["req", "check", "--reviewed"]).0.contains("error   stale-review"));
+    assert!(r.ok(&["req", "list", "--unreviewed"]).contains("premium~3"));
+    r.edit("requirements/overtime.md", "~2, 2026-12-01, Jane Doe", "2026-12-01 Jane Doe");
+    assert!(r.run(&["req", "check"]).0.contains("write the revision, day and name or role: `~3, 2026-12-01, Jane Doe`"));
+}
+
+// [test->req~grepum.req.parameterized~1]
+#[test]
+fn tests_that_run_once_per_case_are_marked() {
+    let r = setup("cases");
+    let tag = "// [test->req~pay.time.hours~1]";
+    write(&r.0, "t/a.test.ts", &format!("\
+const cases = [
+  {tag}
+  {{ name: 'row' }},
+]
+for (const c of cases)
+  {tag}
+  test(c.name, () => {{}})
+cases.forEach((c) => {{
+  {tag}
+  it(`each ${{c.name}}`, () => {{}})
+}})
+{tag}
+test.each(cases)('table', () => {{}})
+describe.each(cases)('group', () => {{
+  {tag}
+  it('in group', () => {{}})
+}})
+describe('plain', () => {{
+  {tag}
+  it('single', () => {{ for (const c of cases) check(c) }})
+}})
+test.each([
+  {tag}
+  ['row of each'],
+])('x', () => {{}})
+"));
+    write(&r.0, "t/test_a.py", "import pytest\n\n# [test->req~pay.time.hours~1]\n@pytest.mark.parametrize('h', [1, 2])\ndef test_many(h):\n    pass\n\n# [test->req~pay.time.hours~1]\ndef test_one():\n    for x in []:\n        pass\n");
+    write(&r.0, "t/a_test.go", &format!("package t\n\n{tag}\nfunc TestTable(t *testing.T) {{\n\tfor _, c := range cases {{\n\t\tt.Run(c.name, func(t *testing.T) {{}})\n\t}}\n}}\n\n{tag}\nfunc TestOne(t *testing.T) {{}}\n"));
+    write(&r.0, "t/a.rs", &format!("{tag}\n#[rstest]\n#[case(1)]\nfn rs_many(#[case] h: u32) {{}}\n\n{tag}\n#[test]\nfn rs_one() {{}}\n"));
+    let out = r.ok(&["refs", "req~pay.time.hours~1"]);
+    let line = |s: &str| out.lines().find(|l| l.contains(s)).unwrap_or_else(|| panic!("{s} in:\n{out}"));
+    for s in ["test(c.name", "each ${c.name}", "'table'", "'in group'", "test_many", "TestTable", "rs_many"] {
+        assert!(line(s).ends_with("(parameterized)"), "{}", line(s));
+    }
+    for s in ["'row' }", "'single'", "'row of each'", "test_one", "TestOne", "rs_one"] {
+        assert!(!line(s).contains("(parameterized)"), "{}", line(s));
+    }
+    assert!(r.ok(&["--json", "refs", "req~pay.time.hours~1"]).contains("\"parameterized\": true"));
+}
+
+// [test->req~grepum.req.impact~2]
+#[test]
+fn impact_names_code_that_uses_a_rule() {
+    let r = setup("used-by");
+    write(&r.0, "requirements/cap.md", "# Cap\nreq~pay.cap~1\n\nThe engine SHALL cap pay.\n");
+    write(&r.0, "src/cap.ts", "// [impl->req~pay.cap~1]\nexport function cap(n: number) { return n }\n");
+    write(&r.0, "src/release.ts", "\
+import { premium } from './overtime'
+import { cap } from './cap'
+export const release2026 = { premium, cap }
+export function calculate(h: number, rules = release2026) {
+  return rules.cap(rules.premium(h))
+}
+export function current() { return release2026 }
+");
+    let out = r.ok(&["req", "impact", "pay.cap"]);
+    for want in [
+        "    used-by  release2026  src/release.ts:3  export const release2026 = { premium, cap }",
+        "which also uses req~pay.overtime.premium~1, req~pay.overtime.premium~2",
+        "    used-by  calculate  src/release.ts:5",
+        "    used-by  current  src/release.ts:7",
+        "0 dependent requirement(s), 1 place(s) in code",
+        "3 more place(s) use that code (`used-by`): inferred",
+    ] {
+        assert!(out.contains(want), "{want} in:\n{out}");
+    }
+    let json: serde_json::Value = serde_json::from_str(&r.ok(&["--json", "req", "impact", "pay.cap"])).unwrap();
+    let calculate = json[0]["code"][0]["used_by"].as_array().unwrap().iter().find(|u| u["from"] == "calculate").unwrap();
+    assert!(calculate["inferred"] == true && calculate["at"] == "src/release.ts:5", "{json}");
+    // Its own tests are listed as tests, and long lists are cut.
+    let many: String = (0..12).map(|i| format!("export function user{i}() {{ return cap({i}) }}\n")).collect();
+    write(&r.0, "src/many.ts", &format!("import {{ cap }} from './cap'\n{many}"));
+    write(&r.0, "tests/cap.test.ts", "import { cap } from '../src/cap'\n// [test->req~pay.cap~1]\nit('caps', () => { cap(1) })\n");
+    let out = r.ok(&["req", "impact", "pay.cap"]);
+    assert_eq!((out.matches("used-by  ").count(), out.matches("cap.test.ts").count()), (8, 1), "{out}");
+    assert!(out.contains("... 7 more; `grepum refs cap` lists all"), "{out}");
+}
+
+// [test->req~grepum.req.impact~2]
 #[test]
 fn impact_follows_dependencies() {
     let r = setup("impact");

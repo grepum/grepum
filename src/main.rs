@@ -227,6 +227,9 @@ enum ReqCmd {
         /// Leave out rules with this word in their name or title (repeatable): `--not apprentices`.
         #[arg(long)]
         not: Vec<String>,
+        /// Only rules whose current revision nobody has reviewed (`Reviewed:`).
+        #[arg(long)]
+        unreviewed: bool,
     },
     /// The requirements of one or more areas (`payroll.overtime`), each with its
     /// sentence; without an area, one line each. Large sets are summed up by area.
@@ -238,17 +241,25 @@ enum ReqCmd {
         /// Leave out rules with this word in their name or title (repeatable): `--not apprentices`.
         #[arg(long)]
         not: Vec<String>,
+        /// Only rules whose current revision nobody has reviewed (`Reviewed:`).
+        #[arg(long)]
+        unreviewed: bool,
         /// Only rules that apply on this day (YYYY-MM-DD).
         #[arg(long)]
         on: Option<String>,
     },
-    /// What a change to a requirement affects: the requirements that depend on it, with their code and tests.
+    /// What a change to a requirement affects: the requirements that depend on it, with their code and tests, and what uses that code.
     Impact {
         #[arg(required = true)]
         ids: Vec<String>,
     },
     /// Find rules without code or tests, stale tags, broken references and malformed requirements. Exits 1 on errors.
-    Check { areas: Vec<String> },
+    Check {
+        areas: Vec<String>,
+        /// Every active rule needs a review of its current revision (`Reviewed:`).
+        #[arg(long)]
+        reviewed: bool,
+    },
     /// How to write, link and change requirements.
     Guide,
 }
@@ -595,6 +606,14 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
             } else {
                 if hits.is_empty() {
                     writeln!(out, "no history for {symbol} in {} commits", h.commits)?;
+                    // How a JSON file reads depends on grepum.json, so its rules aren't in the per-file facts.
+                    let spec = snapshot(&repo, &store, rev, false)?.graph.spec;
+                    let named = spec::id::parse_query(symbol).map(|r| spec.resolve(&r)).unwrap_or_default();
+                    for i in named.into_iter().filter(|i| spec.is_data(*i)) {
+                        let it = &spec.items[i as usize];
+                        let (path, s) = (&spec.files[it.file as usize].path, &it.section);
+                        writeln!(out, "rules in JSON aren't tracked by `log`; try: git log -L {},{}:{path}", s.line, s.end_line)?;
+                    }
                 }
                 for e in &hits {
                     let from = e.from.as_ref().map(|f| format!(" (from {f})")).unwrap_or_default();
@@ -753,11 +772,15 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
             let s = snapshot(&repo, &store, rev, false)?;
             let g = &s.graph;
             let mut text = spec::query::Text::new(&repo, rev);
-            let none = "no requirements in this repository; `grepum req guide` shows how to write one";
+            let none = match g.spec.problems.is_empty() {
+                true => "no requirements in this repository; `grepum req guide` shows how to write one",
+                false => "no requirement could be read; `grepum req check` says why",
+            };
             match cmd {
                 ReqCmd::Guide => unreachable!(),
-                ReqCmd::Find { query, limit, on, not } => {
-                    let items = spec::query::select(&g.spec, &[], day(on.as_deref())?.as_deref(), &not);
+                ReqCmd::Find { query, limit, on, not, unreviewed } => {
+                    let mut items = spec::query::select(&g.spec, &[], day(on.as_deref())?.as_deref(), &not);
+                    items.retain(|i| !unreviewed || g.spec.req(*i).is_some_and(|r| !spec::query::is_reviewed(r)));
                     let q = query.join(" ");
                     let mut hits: Vec<u32> = spec::query::search(&g.spec, &mut text, &items, &q, usize::MAX).into_iter().map(|(_, i)| i).collect();
                     let more = hits.len().saturating_sub(limit);
@@ -775,8 +798,9 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                         }
                     }
                 }
-                ReqCmd::List { areas, all, on, not } => {
+                ReqCmd::List { areas, all, on, not, unreviewed } => {
                     let mut items = spec::query::select(&g.spec, &areas, day(on.as_deref())?.as_deref(), &not);
+                    items.retain(|i| !unreviewed || g.spec.req(*i).is_some_and(|r| !spec::query::is_reviewed(r)));
                     items.sort_by_key(|i| g.spec.req(*i).map(|r| (r.name.clone(), r.rev)));
                     if cli.json {
                         print_json(out, &serde_json::Value::Array(items.iter().map(|i| spec::query::req_json(g, *i)).collect()))?;
@@ -805,7 +829,7 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                         spec::query::print_impact(out, g, &mut text, &start)?;
                     }
                 }
-                ReqCmd::Check { areas } => {
+                ReqCmd::Check { areas, reviewed } => {
                     let committed: Option<std::collections::HashSet<String>> = match rev {
                         Some(r) => match repo.tree_of(r)? {
                             Some(t) => Some(repo.ls_tree(&t)?.into_iter().map(|e| e.path).collect()),
@@ -814,7 +838,7 @@ fn run_cmd(out: &mut impl Write) -> Result<()> {
                         None => None,
                     };
                     let exists = |p: &str| committed.as_ref().map_or_else(|| repo.toplevel.join(p).exists(), |c| c.contains(p));
-                    let findings = spec::query::check(g, &areas, &exists);
+                    let findings = spec::query::check(g, &areas, reviewed, &exists);
                     if cli.json {
                         print_json(out, &spec::query::check_json(&findings))?;
                     } else {

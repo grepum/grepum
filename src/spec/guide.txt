@@ -1,7 +1,8 @@
 # Requirements in grepum
 
 A requirement is a rule the system must follow. It lives in any Markdown file
-of the repository; `requirements/<area>.md` is a good place.
+of the repository; `requirements/<area>.md` is a good place. Rules the program
+reads from JSON can stay there: see "Rules kept as JSON" below.
 
 ## Write one
 
@@ -35,6 +36,8 @@ Depends   ids of requirements this one builds on
 Needs     `impl, test` (the default), `impl`, `test` or `none`
 Cases     file with verified examples, relative to this Markdown file
 Status    `draft`: not expected to be implemented yet
+Reviewed  `~2, 2026-12-01, Jane Doe`: who confirmed which revision, and when.
+          Only a person who did may be named. Repeat the field for more reviews.
 
 ## Link code and tests
 
@@ -44,6 +47,8 @@ Put a tag in a comment directly above the function or test:
     // [test->req~payroll.overtime.premium~2]
 
 Links go one way, from code to requirement; grepum works out the reverse.
+A test that runs once per case is shown as `(parameterized)`: the tag doesn't say
+which case it means. Put the tag above the row in the list of cases instead.
 
 ## Change one
 
@@ -53,12 +58,33 @@ lists every tag and dependency still on `~2`; review each, then update it.
 Old rule still needed for past periods: keep both sections, `~2` with
 `Valid: ..2026-12-31` and `~3` with `Valid: 2027-01-01..`, each with its own tags.
 
+## Rules kept as JSON
+
+`grepum.json` at the top of the repository maps files and fields to requirements:
+
+    { "requirements": [{
+        "files": "src/rules/**/*.json",
+        "id": "payroll.{key}",
+        "revision": "version",
+        "sentence": ["WHEN {condition}, the payroll engine SHALL {action}.",
+                     "The payroll engine SHALL {action}."],
+        "source": "{sources.law} {sources.section}"
+    }] }
+
+A value is a field's name (`a.b` if nested) or text with `{field}` in it. The first
+sentence whose fields a rule has is used. Keys: files, rules, id, revision, title,
+sentence, and the fields above in lower case. `rules` names the field that holds
+the list, or an object of rules; `{$key}` is then a rule's name in it.
+
 ## Commands
 
 grepum req find <words> [--on 2026-05-31]   search rules; prints each rule's sentence
 grepum req list [area]                      areas; with areas given, their rules
         ... --not apprentices               without rules named so (find and list)
 grepum show <id>                            full text, and the code and tests linked to it
-grepum req impact <id>                      rules, code and tests affected by a change
+        ... --unreviewed                    whose current revision nobody has reviewed
+grepum req impact <id>                      rules, code and tests affected by a change,
+                                            and what uses that code (inferred)
 grepum req check [area]                     missing, stale and broken links; exit 1 on errors
+        ... --reviewed                      a missing or stale review is an error
 grepum doc find <words>                     search the other Markdown (plans, decisions)

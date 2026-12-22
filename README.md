@@ -58,7 +58,7 @@ grepum index                     # graph of this worktree (incl. uncommitted edi
 grepum find order service        # ranked symbol search
 grepum callers OrderService.get  # who calls it (--depth N for transitive)
 grepum callees run_order
-grepum refs Order.total          # every use: calls, type uses, field reads/writes, subclasses
+grepum refs Order.total          # every use: calls, type uses, field reads/writes, callbacks, subclasses
 grepum outline src/orders.py     # what a file/dir/type contains: signatures + line ranges, no bodies
 grepum show OrderService.get     # its source: exactly the function, with doc comment/decorators
 grepum callers OrderService.get | grepum show -   # ...of every caller (any `path:line` input works)
@@ -74,7 +74,7 @@ grepum hooks install             # keep the graph warm after commit/checkout/mer
 
 grepum req list                  # requirements: areas, or the rules of an area
 grepum req find overtime premium # search rules; each hit has its full sentence and coverage
-grepum req impact <id>           # rules, code and tests a rule change affects
+grepum req impact <id>           # rules, code and tests a rule change affects, and what uses that code
 grepum req check                 # uncovered, stale and broken links (exit 1: use it in CI)
 grepum doc find rollout plan     # search the other Markdown: plans, decisions, guides
 ```
@@ -94,7 +94,8 @@ them: `grepum show` takes a symbol, a requirement id or any `path:line`.
 
 ## Requirements
 
-A requirement is a heading, an id, and one sentence, in any Markdown file:
+A requirement is a heading, an id, and one sentence, in any Markdown file
+(rules your program already keeps [as JSON](#rules-kept-as-json) work too):
 
 ```markdown
 ## Overtime premium
@@ -107,6 +108,7 @@ the payroll engine SHALL pay the premium rate on the excess hours.
 - Source: Collective agreement 2026, section 7
 - Depends: req~payroll.time.weekly-hours~1
 - Cases: cases/overtime-2026.csv
+- Reviewed: ~2, 2026-12-01, Jane Doe
 ```
 
 The sentence follows [EARS](https://en.wikipedia.org/wiki/Easy_Approach_to_Requirements_Syntax),
@@ -123,7 +125,7 @@ it('pays the premium above the threshold', () => { ... })
 ```
 
 That's the whole language; `grepum req guide` prints it with every field. There
-is nothing to configure: the Markdown is the source of truth, and the links are
+is nothing to configure for Markdown: it is the source of truth, and the links are
 part of the same cached graph as the code, for every worktree and commit.
 
 - **From rule to code and back.** `grepum show 'req~payroll.overtime.premium~2'`
@@ -132,12 +134,66 @@ part of the same cached graph as the code, for every worktree and commit.
 - **Rules change.** When a rule's meaning changes, raise its revision. `grepum
   req check` then lists every tag and dependency still written for the old
   one. `grepum req impact` shows what builds on a rule before you touch it.
+- **Rules meet in code.** `req impact` also lists what uses the tagged code
+  (`used-by`), such as the object that collects the rules of a release and the
+  function that runs it, with the other rules used there. That comes from the
+  code graph, not from a tag, so it's a hint where to look.
+- **Tested isn't confirmed.** `Reviewed:` records who confirmed a rule, when and
+  for which revision; raising the revision makes it stale. `req list
+  --unreviewed` lists what's open and `req check --reviewed` makes it an error.
+- **Many cases, one test.** A tag on a test in a loop, on `test.each` or on
+  `pytest.mark.parametrize` is shown as `(parameterized)`: it doesn't say which
+  case covers the rule. Put the tag above the row in the list of cases instead:
+
+  ```ts
+  const cases = [
+    // [test->req~payroll.overtime.premium~2]
+    { name: '45 hours', hours: 45, expected: 25 },
+  ```
 - **Rules have dates.** Two revisions can be in force side by side, each with
   its own `Valid:` range and its own code; `--on 2025-06-30` searches the rules
   of that day. `req check` reports ranges that overlap.
 - **CI.** `grepum req check` exits with 1 when a rule has no code or test, a
   tag is stale, or a reference is broken. `Status: draft` exempts a rule that
   isn't built yet; `Needs: none` one that needs no code, such as a definition.
+
+### Rules kept as JSON
+
+If the program itself reads the rules, they don't need a second copy in
+Markdown. `grepum.json` at the top of the repository says where they are and how
+their fields make a requirement:
+
+```json
+{ "requirements": [{
+    "files": "src/rules/**/*.json",
+    "id": "payroll.{key}",
+    "revision": "version",
+    "title": "title",
+    "sentence": ["WHEN {condition}, the payroll engine SHALL {action}.",
+                 "The payroll engine SHALL {action}."],
+    "source": "{sources.law} section {sources.section}",
+    "valid": "{validFrom}..{validTo}",
+    "reviewed": "~{review.version}, {review.date}, {review.by}"
+}] }
+```
+
+```json
+{ "key": "night", "version": 2, "title": "Night work",
+  "condition": "a shift is between 23:00 and 06:00", "action": "pay the night supplement",
+  "sources": [{ "law": "ArbZG", "section": 6 }], "validFrom": "2026-01-01" }
+```
+
+This rule is `req~payroll.night~2`: "WHEN a shift is between 23:00 and 06:00, the
+payroll engine SHALL pay the night supplement." It takes the same EARS check, tags,
+dates, reviews and commands as one in Markdown, and the two can depend on each other.
+
+A value is the name of a field (`a.b` for a nested one) or text with `{field}` in
+it. The first `sentence` whose fields a rule has is used. `depends`, `needs`,
+`cases` and `status` can be mapped too. A file holds one rule or a list; `"rules":
+"data.rules"` names the field with the list, or with an object of rules, whose
+names are then `{$key}`. `grepum req check` reports what can't be read, by line.
+
+### Limits
 
 What it doesn't do: a tag is a claim, not proof that the code is right (tests
 are), and nothing can point out a law that nobody wrote down. Tags are read in
@@ -207,7 +263,8 @@ or types, `inferred` when the name is globally unique, and dropped when
 ambiguous. Receivers whose type is known to be external (`app: Express`,
 `rows: list`) are never linked to a same-named local method.
 
-`grepum refs` adds type uses and member accesses to calls, by the same rules
+`grepum refs` adds type uses, member accesses and functions used as values
+(callbacks, entries of a list or object) to calls, by the same rules
 and without guessing: `x.line` links only when `x`'s type is known (a
 parameter, `self`, a typed field or variable, C++'s implicit `this->`), and a
 type name links only to what the file can see (its own types, imports, its Go

@@ -1,7 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
+- **Requirements kept as JSON** (#4): `grepum.json` maps files and fields to an
+  id, revision, EARS sentence, source and the other fields, so rules a program
+  reads at runtime need no copy in Markdown. They work in every command like
+  those in Markdown, and the two can depend on each other.
+- **Reviews** (#4): `Reviewed: ~2, 2026-12-01, Jane Doe` records who confirmed
+  which revision. A review of an older revision is a warning; `req check
+  --reviewed` makes a missing or stale one an error, and `req list` and `req
+  find` take `--unreviewed`.
+- **`req impact` lists what uses a rule's code** (#4), such as the object that
+  collects rules and the functions that run it, with the other rules used there.
+  Marked as inferred (`used-by`).
+- **Parameterized tests** (#4): a tag on a test that runs once per case is shown
+  as `(parameterized)`. A tag above one row of the cases links that row.
+- **`refs` finds functions used as values**: in lists, objects, arguments and
+  assignments, in every language. In TypeScript and JavaScript, calls through an
+  object of functions (`rules.overtime()` with `rules = release2026`) link too,
+  so `callers overtime` finds them.
+- `req check` reports misspelled fields (`Depnds:`), which were read as text.
 - **`grepum install claude` could replace your settings**: a `settings.json`
   that isn't UTF-8 (such as one written by PowerShell's `>`) was treated as
   missing and overwritten without a backup. It now stops and changes nothing;

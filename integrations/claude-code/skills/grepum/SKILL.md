@@ -16,7 +16,7 @@ including uncommitted edits**. There is no index step to remember.
 | Where is something? | `grepum find <words>`: ranked; `order service`, `apply damage` |
 | Who calls it? | `grepum callers <Symbol>` (`--depth 3` for transitive impact) |
 | What does it call? | `grepum callees <Symbol>` |
-| Where is this type / field / method used? | `grepum refs <Symbol>`: calls, constructions, type uses, field reads and writes, subclasses, one line per site with its code; `-k field` or `-k type` to narrow |
+| Where is this type / field / method used? | `grepum refs <Symbol>`: calls, constructions, type uses, field reads and writes, callbacks and registry entries (`value`), subclasses, one line per site with its code; `-k field` or `-k type` to narrow |
 | What is in this file / class / directory? | `grepum outline <path\|dir\|Type>`: one line per definition with its signature, line range and caller count, no bodies; `-d 1` for top level only. Pick one, then `grepum show path:line` |
 | Read its code | `grepum show <Symbol>`: exactly the function's body plus its doc comment and decorators; `--callees` adds what it calls; `grepum callers X \| grepum show -` reads every caller |
 | Orient on a feature | `grepum context <words>`: matches plus 1-hop callers and callees |

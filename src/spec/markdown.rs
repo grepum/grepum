@@ -22,7 +22,7 @@ use super::id;
 use crate::extract::fingerprint;
 use crate::facts::*;
 
-const FIELDS: &[&str] = &["valid", "source", "depends", "needs", "cases", "status"];
+const FIELDS: &[&str] = &["valid", "source", "depends", "needs", "cases", "status", "reviewed"];
 
 pub fn extract(raw: &[u8]) -> FileFacts {
     let text = String::from_utf8_lossy(raw);
@@ -214,13 +214,34 @@ fn read(lines: &[&str]) -> DocFacts {
     doc
 }
 
-/// `Name: value`, written plainly, as a list item, or in bold.
+/// A known field of a requirement and its value.
 fn field(line: &str) -> Option<(String, String)> {
+    key_value(line).filter(|(k, _)| FIELDS.contains(&k.as_str()))
+}
+
+/// `Name: value`, written plainly, as a list item, or in bold.
+fn key_value(line: &str) -> Option<(String, String)> {
     let t = line.trim_start();
     let t = t.strip_prefix("- ").or(t.strip_prefix("* ")).unwrap_or(t).trim_start();
     let (key, value) = t.split_once(':')?;
     let key = key.trim_matches('*').to_ascii_lowercase();
-    FIELDS.contains(&key.as_str()).then(|| (key, value.trim_start_matches('*').trim().to_string()))
+    Some((key, value.trim_start_matches('*').trim().to_string()))
+}
+
+/// The field a word misspells: one letter wrong, missing or extra, or two swapped.
+fn similar_field(key: &str) -> Option<&'static str> {
+    // Words of their own, which a note may start with.
+    if ["case", "causes", "states"].contains(&key) {
+        return None;
+    }
+    FIELDS.iter().copied().find(|f| {
+        let (a, b) = (key.as_bytes(), f.as_bytes());
+        let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let (a, b) = (&a[start..], &b[start..]);
+        let end = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+        let (a, b) = (&a[..a.len() - end], &b[..b.len() - end]);
+        a.len().max(b.len()) == 1 || (a.len() == 2 && b.len() == 2 && a[0] == b[1] && a[1] == b[0])
+    })
 }
 
 // [impl->req~grepum.req.format~1]
@@ -239,22 +260,12 @@ fn requirement(
         problems.push((line, None, format!("malformed id {raw:?}; write `req~area.topic.rule~1` (letters, digits, `.`, `-`, `_`, then a revision number)")));
         return (None, 0..0);
     };
-    let mut problem = |l: usize, msg: String| problems.push((l as u32 + 1, Some(name.clone()), msg));
-    let mut req = Req {
-        name: name.clone(),
-        rev,
-        statement: String::new(),
-        valid: (None, None),
-        source: None,
-        depends: vec![],
-        needs: vec![Coverage::Impl, Coverage::Test],
-        cases: vec![],
-        draft: false,
-        body: fingerprint(lines[from - 1..to].join("\n").as_bytes()),
-    };
+    let mut problem = |line: u32, msg: String| problems.push((line, Some(name.clone()), msg));
+    let mut req = Req::new(name.clone(), rev, fingerprint(lines[from - 1..to].join("\n").as_bytes()));
 
     // Paragraphs, split into fields (with their continuation lines) and text.
     let mut fields: Vec<(usize, String, String)> = vec![];
+    let mut typos: Vec<(usize, String)> = vec![];
     let mut paragraphs: Vec<String> = vec![];
     let (mut in_field, mut in_text) = (false, false);
     let mut used = to..at;
@@ -267,6 +278,9 @@ fn requirement(
         if let Some((k, v)) = field(l) {
             fields.push((i, k, v));
             (in_field, in_text) = (true, false);
+        } else if let Some((k, _)) = key_value(l).filter(|(k, _)| !in_text && similar_field(k).is_some()) {
+            typos.push((i, k));
+            in_field = false;
         } else if in_field {
             let v = &mut fields.last_mut().unwrap().2;
             v.push(' ');
@@ -284,40 +298,11 @@ fn requirement(
         }
     }
 
+    for (i, key) in typos {
+        problem(i as u32 + 1, format!("no field `{key}`; did you mean `{}`?", similar_field(&key).unwrap_or_default()));
+    }
     for (i, key, value) in fields {
-        let v = value.trim().trim_matches('`').trim();
-        let none = v.is_empty() || matches!(v.to_ascii_lowercase().as_str(), "none" | "-");
-        match key.as_str() {
-            "source" if !none => req.source = Some(v.to_string()),
-            "valid" if !none => match valid_range(v) {
-                Some(r) => req.valid = r,
-                None => problem(i, format!("can't read `Valid: {v}`; write `2026-01-01..`, `..2025-12-31` or `2026-01-01..2026-12-31`")),
-            },
-            "depends" if !none => {
-                let ids = id::find_all(v, i as u32 + 1);
-                if ids.is_empty() {
-                    problem(i, format!("`Depends: {v}` names no requirement id (`req~name~1`)"));
-                }
-                req.depends.extend(ids);
-            }
-            "needs" => {
-                req.needs.clear();
-                for w in v.split([',', ' ']).filter(|w| !w.is_empty() && !none) {
-                    match w.to_ascii_lowercase().as_str() {
-                        "impl" => req.needs.push(Coverage::Impl),
-                        "test" => req.needs.push(Coverage::Test),
-                        _ => problem(i, format!("`Needs: {w}` is unknown; use `impl`, `test` or `none`")),
-                    }
-                }
-            }
-            "cases" if !none => req.cases.extend(cases(v)),
-            "status" => match v.to_ascii_lowercase().as_str() {
-                "draft" => req.draft = true,
-                "active" | "approved" | "" => {}
-                _ => problem(i, format!("`Status: {v}` is unknown; use `draft` or leave it out")),
-            },
-            _ => {}
-        }
+        set_field(&mut req, &key, &value, i as u32 + 1, &mut problem);
     }
 
     let pick = paragraphs.iter().position(|p| has_word(p, "shall")).unwrap_or(0);
@@ -328,9 +313,52 @@ fn requirement(
         }
     }
     if let Some(msg) = ears_problem(&req.statement) {
-        problem(at, msg.into());
+        problem(line, msg.into());
     }
     (Some(req), used)
+}
+
+/// Read an optional field into `req`; `line` is where it's written. Requirements
+/// in JSON (`spec::json`) come through here too.
+pub(super) fn set_field(req: &mut Req, key: &str, value: &str, line: u32, problem: &mut dyn FnMut(u32, String)) {
+    let v = value.trim().trim_matches('`').trim();
+    let none = v.is_empty() || matches!(v.to_ascii_lowercase().as_str(), "none" | "-");
+    match key {
+        "source" if !none => req.source = Some(v.to_string()),
+        "valid" if !none => match valid_range(v) {
+            Some(r) => req.valid = r,
+            None => problem(line, format!("can't read `Valid: {v}`; write `2026-01-01..`, `..2025-12-31` or `2026-01-01..2026-12-31`")),
+        },
+        "depends" if !none => {
+            let ids = id::find_all(v, line);
+            if ids.is_empty() {
+                problem(line, format!("`Depends: {v}` names no requirement id (`req~name~1`)"));
+            }
+            req.depends.extend(ids);
+        }
+        "needs" => {
+            req.needs.clear();
+            for w in v.split([',', ' ']).filter(|w| !w.is_empty() && !none) {
+                match w.to_ascii_lowercase().as_str() {
+                    "impl" => req.needs.push(Coverage::Impl),
+                    "test" => req.needs.push(Coverage::Test),
+                    _ => problem(line, format!("`Needs: {w}` is unknown; use `impl`, `test` or `none`")),
+                }
+            }
+        }
+        "reviewed" if !none => match review(v) {
+            Some(r) if r.rev > req.rev => problem(line, format!("`Reviewed: {v}` is for ~{}, but this is ~{}", r.rev, req.rev)),
+            Some(r) => req.reviews.push(r),
+            None => problem(line, format!("can't read `Reviewed: {v}`; write the revision, day and name or role: `~{}, 2026-12-01, Jane Doe`", req.rev)),
+        },
+        "cases" if !none => req.cases.extend(cases(v)),
+        "status" => match v.to_ascii_lowercase().as_str() {
+            "draft" => req.draft = true,
+            "active" | "approved" | "" => {}
+            _ => problem(line, format!("`Status: {v}` is unknown; use `draft` or leave it out")),
+        },
+        _ => {}
+    }
 }
 
 fn has_word(s: &str, word: &str) -> bool {
@@ -339,7 +367,7 @@ fn has_word(s: &str, word: &str) -> bool {
 
 /// What keeps a sentence from being EARS:
 /// `[WHILE <state>,] [WHEN <trigger>,] [IF <problem>, THEN] the <system> SHALL <response>`.
-fn ears_problem(s: &str) -> Option<&'static str> {
+pub(super) fn ears_problem(s: &str) -> Option<&'static str> {
     if s.is_empty() {
         return Some("no text; write one sentence: `WHEN <trigger>, the <system> SHALL <response>.`");
     }
@@ -373,6 +401,22 @@ fn is_date(s: &str) -> bool {
 /// An ISO date as given on the command line.
 pub fn parse_date(s: &str) -> Option<String> {
     is_date(s).then(|| s.to_string())
+}
+
+// [impl->req~grepum.req.review~1]
+/// `~1, 2026-12-01, Jane Doe`: revision and day in any order, the rest is who.
+fn review(v: &str) -> Option<Review> {
+    let (mut rev, mut date, mut by) = (None, None, vec![]);
+    for w in v.split_whitespace() {
+        let bare = w.trim_matches(['(', ')', ',', '`']);
+        match bare.strip_prefix('~').and_then(|r| r.parse().ok()) {
+            Some(r) if rev.is_none() => rev = Some(r),
+            _ if date.is_none() && is_date(bare) => date = Some(bare.to_string()),
+            _ => by.push(w),
+        }
+    }
+    let by = by.join(" ").trim_matches([',', ' ']).to_string();
+    (!by.is_empty()).then_some(Review { rev: rev?, date: date?, by })
 }
 
 type Range = (Option<String>, Option<String>);
@@ -488,6 +532,33 @@ Ships with req~pay.overtime.premium~2.
         assert!(msg("# A\nreq~a~1\n\nThe x SHALL y.\n\nValid: January").contains("Valid"));
         assert!(msg("# A\nreq~a~1\n\nThe x SHALL y.\n\nValid: 2026-02-01..2026-01-01").contains("Valid"));
         assert!(msg("# A\nreq~a~1\n\nThe x SHALL y.\n\nreq~b~1\n").contains("own heading"));
+    }
+
+    // [test->req~grepum.req.review~1]
+    #[test]
+    fn reviews() {
+        let r = |v: &str| review(v).map(|r| (r.rev, r.date, r.by));
+        let want = Some((1, "2026-12-01".to_string(), "Jane Doe, tax adviser".to_string()));
+        assert_eq!(r("~1, 2026-12-01, Jane Doe, tax adviser"), want);
+        assert_eq!(r("2026-12-01 Jane Doe, tax adviser (~1)"), want);
+        for bad in ["2026-12-01 Jane Doe", "~1 Jane Doe", "~1, 2026-12-01", "~1, 2026-13-01, Jane"] {
+            assert_eq!(r(bad), None, "{bad}");
+        }
+        let d = doc("# A\nreq~a~2\n\nThe x SHALL y.\n\n- Reviewed: ~1, 2026-01-01, A\n- Reviewed: ~2, 2026-02-01, B\n- Reviewed: ~3, 2026-03-01, C\n");
+        assert_eq!(d.sections[0].req.as_ref().unwrap().review().map(|(r, now)| (r.by.as_str(), now)), Some(("B", true)));
+        assert!(d.problems.len() == 1 && d.problems[0].2.contains("this is ~2"), "{:?}", d.problems);
+    }
+
+    // [test->req~grepum.req.format~1]
+    #[test]
+    fn misspelled_fields() {
+        let bad = |l: &str| doc(&format!("# A\nreq~a~1\n\nThe x SHALL y.\n\n- Source: law\n{l}\n")).problems.len();
+        for l in ["- Depnds: req~b~1", "Depedns: x", "- **Sources:** x", "- Valdi: 2026-01-01.."] {
+            assert_eq!(bad(l), 1, "{l}");
+        }
+        for l in ["- Causes: x", "- Note: x", "  states: x", "- Rate: x"] {
+            assert_eq!(bad(l), 0, "{l}");
+        }
     }
 
     #[test]

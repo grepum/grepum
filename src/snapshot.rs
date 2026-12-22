@@ -10,6 +10,7 @@ use crate::facts::{FileFacts, Lang};
 use crate::git::{Change, Repo};
 use crate::graph::{self, Graph, Input};
 use crate::lang;
+use crate::spec::json;
 use crate::store::{self, Store};
 use anyhow::Result;
 use rayon::prelude::*;
@@ -45,12 +46,13 @@ struct Overlay {
 /// Files that take part in a graph: sources, and the project files that
 /// change how their imports resolve.
 fn relevant(path: &str) -> bool {
-    Lang::from_path(path).is_some() || lang::is_project_file(path)
+    Lang::from_path(path).is_some() || lang::is_project_file(path) || path == json::CONFIG
 }
 
 /// Build a graph from a tree's (path, oid) entries. Blob contents come from
 /// the cache, then `inline` (worktree files), then the object database.
 fn build(repo: &Repo, store: &Store, all: Vec<(String, String)>, inline: &HashMap<String, Vec<u8>>, report: &mut Report) -> Result<Graph> {
+    let rules = read_rules(repo, &all, inline)?;
     let project_files: Vec<(String, String)> = all.iter().filter(|(p, _)| lang::is_project_file(p)).cloned().collect();
     let entries: Vec<(String, String, Lang)> = all.into_iter().filter_map(|(p, o)| Lang::from_path(&p).map(|l| (p, o, l))).collect();
     let project = read_project_files(repo, &project_files, inline)?;
@@ -89,6 +91,7 @@ fn build(repo: &Repo, store: &Store, all: Vec<(String, String)>, inline: &HashMa
     report.facts_extracted = extracted.into_inner();
     report.facts_cached = inputs.len() - report.facts_extracted;
     report.files = inputs.len();
+    inputs.extend(rules);
     Ok(graph::build(inputs, &project))
 }
 
@@ -99,6 +102,21 @@ fn read_project_files(repo: &Repo, files: &[(String, String)], inline: &HashMap<
         .iter()
         .filter_map(|(p, o)| inline.get(o).or_else(|| blobs.get(o)).map(|b| (p.clone(), b.clone())))
         .collect())
+}
+
+/// Requirements in JSON files, if `grepum.json` names some.
+fn read_rules(repo: &Repo, all: &[(String, String)], inline: &HashMap<String, Vec<u8>>) -> Result<Vec<Input>> {
+    let Some(at) = all.iter().find(|(p, _)| p == json::CONFIG) else { return Ok(vec![]) };
+    let raw = read_project_files(repo, std::slice::from_ref(at), inline)?;
+    let config = json::Config::parse(raw.first().map(|(_, b)| b.as_slice()).unwrap_or_default());
+    let files: Vec<(String, String)> = all.iter().filter(|(p, _)| config.matches(p)).cloned().collect();
+    let found: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    let mut out = vec![Input { path: at.0.clone(), oid: at.1.clone(), facts: Arc::new(config.facts(&found)) }];
+    let oids: HashMap<&str, &str> = files.iter().map(|(p, o)| (p.as_str(), o.as_str())).collect();
+    for (path, raw) in read_project_files(repo, &files, inline)? {
+        out.push(Input { oid: oids[path.as_str()].to_string(), facts: Arc::new(config.read(&path, &raw)), path });
+    }
+    Ok(out)
 }
 
 pub fn for_rev(repo: &Repo, store: &Store, rev: &str, rebuild: bool) -> Result<Snapshot> {
@@ -127,11 +145,12 @@ pub fn for_rev(repo: &Repo, store: &Store, rev: &str, rebuild: bool) -> Result<S
 
 pub fn for_worktree(repo: &Repo, store: &Store, rebuild: bool) -> Result<Snapshot> {
     let t = Instant::now();
+    let rules = std::fs::read(repo.toplevel.join(json::CONFIG)).map(|raw| json::Config::parse(&raw)).unwrap_or_default();
     let changes: Vec<Change> = repo
         .changes()?
         .into_iter()
         .filter(|c| match c {
-            Change::Present(p) | Change::Deleted(p) => relevant(p),
+            Change::Present(p) | Change::Deleted(p) => relevant(p) || rules.matches(p),
         })
         .collect();
     let head_tree = repo.tree_of("HEAD")?;

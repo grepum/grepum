@@ -34,7 +34,7 @@ git blobs -> facts per file -> graph per tree -> queries -> main.rs prints
 | `integrations/claude-code/` | Skills, subagent and hook; compiled into the binary by `src/install.rs`. |
 
 `src/spec/`: `id.rs` (the `req~name~rev` syntax), `markdown.rs` (sections, fields,
-EARS check), `tags.rs` (`[impl->` comments), `mod.rs` (the `Spec` graph and its
+EARS check), `json.rs` (rules in JSON, mapped by `grepum.json`), `tags.rs` (`[impl->` comments), `mod.rs` (the `Spec` graph and its
 `Trace` links), `query.rs` (search, check, impact, printing), `guide.txt` (what
 `grepum req guide` prints).
 

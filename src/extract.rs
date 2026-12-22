@@ -59,10 +59,12 @@ pub fn extract(lang: Lang, raw: &[u8]) -> FileFacts {
         attrs,
         def_ranges: HashMap::new(),
         fields: HashSet::new(),
+        locals: HashSet::new(),
     };
     if let Some(tree) = tree {
         w.visit(tree.root_node());
         w.collect_references(tree.root_node());
+        w.drop_local_values();
         w.facts.tags = crate::spec::tags::collect(support, src, &tree, &w.facts.defs);
     }
     w.facts.defs.extend(extra_defs);
@@ -117,6 +119,8 @@ pub struct Walker<'a> {
     def_ranges: HashMap<(usize, usize), u32>,
     /// (owner, name) of the fields recorded so far, so `self.x = ...` in several methods is one field.
     fields: HashSet<(String, String)>,
+    /// (function, name) of local variables and parameters; no function for those of a callback.
+    locals: HashSet<(Option<u32>, &'a str)>,
 }
 
 /// A non-call reference a language found at a node (see [`Language::references`]).
@@ -169,6 +173,34 @@ impl<'t> RefSite<'_, 't> {
             return ["function", "constructor"].iter().any(|f| p.child_by_field_name(f).is_some_and(|c| c.id() == cur.id()));
         }
         false
+    }
+
+    /// Whether the node declares a local in one of `places` (see `Language::local_places`).
+    fn declares_local(&self, places: &[(&str, &str)]) -> bool {
+        const PATTERNS: &[&str] = &[
+            "expression_list", "pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern", "slice_pattern", "tuple_struct_pattern",
+            "struct_pattern", "field_pattern", "ref_pattern", "mut_pattern", "reference_pattern", "captured_pattern", "or_pattern", "match_pattern",
+            "object_pattern", "array_pattern", "pair_pattern", "rest_pattern", "assignment_pattern", "object_assignment_pattern",
+            "pointer_declarator", "reference_declarator", "array_declarator", "parenthesized_declarator", "function_declarator",
+        ];
+        let mut cur = self.node;
+        for p in self.ancestors.iter().rev() {
+            let is = |field: &str| p.child_by_field_name(field).is_some_and(|c| c.id() == cur.id());
+            if places.iter().any(|(kind, field)| *kind == p.kind() && (field.is_empty() || is(field))) {
+                return true;
+            }
+            // The type, key or default in a pattern isn't declared by it.
+            if !PATTERNS.contains(&p.kind()) || ["type", "key", "right", "parameters", "size", "condition"].iter().any(|f| is(f)) {
+                return false;
+            }
+            cur = *p;
+        }
+        false
+    }
+
+    /// In a function that isn't a definition: a callback, a lambda.
+    fn in_closure(&self) -> bool {
+        self.ancestors.iter().any(|a| matches!(a.kind(), "arrow_function" | "function_expression" | "lambda" | "closure_expression" | "func_literal" | "lambda_expression"))
     }
 
     /// Whether `name` is a generic parameter of an enclosing declaration, not a project type.
@@ -372,6 +404,7 @@ impl<'a> Walker<'a> {
         let mut ancestors: Vec<Node> = vec![];
         let mut generics: Vec<Vec<String>> = vec![];
         let mut found: Vec<Reference> = vec![];
+        let places = self.support.local_places();
         let mut cursor = root.walk();
         'walk: loop {
             let n = cursor.node();
@@ -387,6 +420,14 @@ impl<'a> Walker<'a> {
             let owner = scope.and_then(|s| self.owner_of(s));
             let in_method = owner.is_some() && scope.is_some_and(|s| self.facts.defs[s as usize].kind.is_callable());
             let site = RefSite { node: n, ancestors: &ancestors, generics: &generics, in_method };
+            if matches!(n.kind(), "identifier" | "shorthand_property_identifier_pattern" | "shorthand_field_identifier")
+                && (scope.is_some() || site.in_closure())
+                && site.declares_local(places)
+                // `const save = () => ...` declares a definition.
+                && !site.parent().is_some_and(|p| self.def_ranges.contains_key(&(p.start_byte(), p.end_byte())) && p.kind() == "variable_declarator")
+            {
+                self.locals.insert((scope, self.text(n)));
+            }
             let descend = self.support.references(self, &site, &mut found);
             for r in found.drain(..) {
                 if r.name.is_empty() {
@@ -412,6 +453,18 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Most names used as values are locals; those can't name a definition.
+    /// A local hides the name in its whole function: a missing link is better
+    /// than a wrong one.
+    fn drop_local_values(&mut self) {
+        let (defs, locals) = (&self.facts.defs, &self.locals);
+        let is_local = |r: &Ref| {
+            let mut around = std::iter::successors(r.scope, |s| defs[*s as usize].parent).map(Some).chain([None]);
+            around.any(|s| locals.contains(&(s, r.name.as_str())))
+        };
+        self.facts.refs.retain(|r| r.kind != RefKind::Value || r.qualifier.is_some() || !is_local(r));
+    }
+
     /// The type `self` means inside definition `d`.
     fn owner_of(&self, d: u32) -> Option<String> {
         let mut cur = Some(d);
@@ -432,6 +485,19 @@ impl<'a> Walker<'a> {
     pub fn member_ref(&self, n: Node) -> Option<Reference> {
         let (name, qualifier) = self.split_callee(n);
         Some(Reference { kind: RefKind::Field, name: name?, qualifier: Some(qualifier?), line: line(n) })
+    }
+
+    /// A name (`overtime`, `rules::overtime`) in one of `places`, as a value:
+    /// (kind of the parent, field of the parent; "" for any child).
+    pub fn value_ref(&self, site: &RefSite, places: &[(&str, &str)]) -> Option<Reference> {
+        let (n, p) = (site.node, site.parent()?);
+        let here = |field: &str| field.is_empty() || p.child_by_field_name(field).is_some_and(|c| c.id() == n.id());
+        if !places.iter().any(|(kind, field)| *kind == p.kind() && here(field)) {
+            return None;
+        }
+        let (name, qualifier) = if n.kind() == "shorthand_property_identifier" { (Some(self.text(n).into()), None) } else { self.split_callee(n) };
+        let name = name.filter(|n| n != "_")?;
+        Some(Reference { kind: RefKind::Value, name, qualifier, line: line(n) })
     }
 
     /// A type name node (`Repo`, `db::Pool`, `pkg.Conn`) as a type reference.

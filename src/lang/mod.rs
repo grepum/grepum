@@ -81,6 +81,10 @@ pub trait Language: Sync {
 
     fn rules(&self) -> &'static Rules;
 
+    /// Where a name is declared as a local: (kind of the parent, field of the
+    /// parent). Patterns in between (`Some(x)`, `[a, b]`, `*p`) are seen through.
+    fn local_places(&self) -> &'static [(&'static str, &'static str)];
+
     /// Non-call references at `site.node`: type names in type positions, member
     /// accesses that aren't calls. Return false to skip the node's subtree, for
     /// syntax whose names aren't uses (imports) or that was handled whole.

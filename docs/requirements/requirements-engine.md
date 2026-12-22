@@ -10,6 +10,14 @@ WHEN a Markdown heading is followed by a line holding only an id (`req~`, a
 name, `~`, a revision number), grepum SHALL treat the section as a requirement and report a missing or malformed
 SHALL sentence, id or field in `req check`.
 
+A field name one letter off (`Depnds:`) is reported too, because it would be read as text.
+
+## Rules kept as JSON
+`req~grepum.req.json~1`
+
+WHEN `grepum.json` maps JSON files and their fields to requirements, grepum SHALL build each rule's
+id, EARS sentence and fields from them and treat it like a requirement in Markdown in every command.
+
 ## Examples in documentation
 `req~grepum.req.fences~1`
 
@@ -45,11 +53,33 @@ revision does, grepum SHALL report it as stale and name the current revision.
 WHEN two revisions of a requirement apply on the same day, grepum SHALL report
 the overlap; revisions with separate `Valid:` ranges SHALL both stay active.
 
+## Reviews
+`req~grepum.req.review~1`
+
+WHEN a requirement has a `Reviewed:` field with a revision, a day and a name or role, grepum SHALL
+show the review, and warn that it is stale once the requirement has another revision.
+
+`req check --reviewed` makes a missing or stale review an error, for projects that need every
+rule confirmed. Without it nobody has to use reviews.
+
+## Parameterized tests
+`req~grepum.req.parameterized~1`
+
+WHEN a `[test->...]` tag stands on a test that runs once per case, grepum SHALL mark the link as
+parameterized, because the tag does not say which case covers the requirement.
+
+A tag on one row of the list of cases links that row, and isn't marked.
+
+- Depends: req~grepum.req.tags~1
+
 ## Impact
-`req~grepum.req.impact~1`
+`req~grepum.req.impact~2`
 
 WHEN asked for the impact of a requirement, grepum SHALL list every requirement
-that depends on it, directly or not, with the code and tests tagged with each.
+that depends on it, directly or not, with the code and tests tagged with each, and the code that
+uses the tagged code, marked as inferred.
+
+An object that only collects functions doesn't run them, so what uses the object is listed too.
 
 - Depends: req~grepum.req.tags~1
 

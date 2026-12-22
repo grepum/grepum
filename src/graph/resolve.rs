@@ -885,7 +885,10 @@ impl<'a> Resolver<'a> {
                 let thing = if q == "?" { Thing::Unknown } else { self.resolve_qualifier(file, scope, owner, q, depth) };
                 match thing {
                     Thing::Types(ts) if !ts.is_empty() => {
-                        let m = self.methods_of(&ts, name);
+                        let mut m = self.methods_of(&ts, name);
+                        if m.is_empty() {
+                            m = self.registered(&ts, name, depth - 1);
+                        }
                         if m.is_empty() { (m, None) } else { (m, Some(Conf::Exact)) }
                     }
                     Thing::Module(_, files) => {
@@ -1051,8 +1054,49 @@ impl<'a> Resolver<'a> {
                 Thing::Module(_, files) => self.exported(&files, name, 4),
                 _ => vec![],
             },
+            (RefKind::Value, q) => self.function_value(file, r, q),
             _ => vec![],
         }
+    }
+
+    /// The function, class or object of functions a value names. A bare name
+    /// never means a method, and a name found only by guessing stays unlinked.
+    fn function_value(&self, file: u32, r: &Ref, q: Option<&str>) -> Vec<u32> {
+        let callee = Callee { name: &r.name, qualifier: q, line: r.line };
+        let mut found = match self.resolve_call(file, r.scope, r.owner.as_deref(), &callee, 4) {
+            (t, Some(Conf::Exact)) => t,
+            _ => vec![],
+        };
+        // `Slice key(buf);` in a C++ function reads as a prototype but is a variable.
+        let around = r.scope.map(|s| &self.defs[self.global_def(file, s) as usize]);
+        found.retain(|d| {
+            let def = &self.defs[*d as usize];
+            let variable = def.decl && around.is_some_and(|a| a.file == def.file && a.line <= def.line && def.line <= a.end_line);
+            def.kind != DefKind::Module && !variable && (q.is_some() || def.kind != DefKind::Method)
+        });
+        if found.is_empty() && q.is_none() {
+            found = self.types_for_reference(file, &r.name, r.line);
+            found.retain(|d| self.defs[*d as usize].kind == DefKind::Object);
+        }
+        if self.rules(file).link_declarations {
+            found = self.prefer_definitions(found);
+        }
+        self.one_per_overload_set(found)
+    }
+
+    /// The functions that objects among `types` hold under `name` (`{ overtime }`).
+    fn registered(&self, types: &[u32], name: &str, depth: u8) -> Vec<u32> {
+        let mut out = vec![];
+        for t in types.iter().map(|t| &self.defs[*t as usize]).filter(|t| t.kind == DefKind::Object) {
+            for (file, hint) in self.owner_fields.get(&(t.name.clone(), name.to_string())).into_iter().flatten() {
+                if let (true, TypeHint::Alias(f)) = (*file == t.file, hint) {
+                    if let (d, Some(Conf::Exact)) = self.resolve_call(*file, None, None, &Callee { name: f, qualifier: None, line: 0 }, depth) {
+                        out.extend(d);
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn resolve_file(&self, fi: u32) -> (Vec<Edge>, Stats) {
@@ -1061,10 +1105,11 @@ impl<'a> Resolver<'a> {
         let mut stats = Stats::default();
         let mut seen: HashSet<(Option<u32>, u32)> = HashSet::new();
         let mut seen_refs: HashSet<(Option<u32>, u32, u32)> = HashSet::new();
-        for r in facts.refs.iter().filter(|r| matches!(r.kind, RefKind::Type | RefKind::Field)) {
+        for r in facts.refs.iter().filter(|r| matches!(r.kind, RefKind::Type | RefKind::Field | RefKind::Value)) {
             let from_def = r.scope.map(|s| self.global_def(fi, s));
             let targets = self.resolve_reference(fi, r);
-            stats.uses += 1;
+            // Most values aren't functions, so one that links to nothing isn't a miss.
+            stats.uses += u64::from(r.kind != RefKind::Value || !targets.is_empty());
             stats.uses_linked += u64::from(!targets.is_empty());
             for t in targets {
                 if seen_refs.insert((from_def, t, r.line)) {

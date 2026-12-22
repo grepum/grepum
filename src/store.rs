@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Bump whenever extraction or resolution output changes meaning.
-pub const SCHEMA: u32 = 10;
+pub const SCHEMA: u32 = 12;
 
 /// Tree graphs kept per repository.
 const KEEP_TREES: usize = 50;

@@ -74,6 +74,18 @@ impl Language for Js {
         &RULES
     }
 
+    fn local_places(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("variable_declarator", "name"),
+            ("required_parameter", "pattern"),
+            ("optional_parameter", "pattern"),
+            ("formal_parameters", ""),
+            ("arrow_function", "parameter"),
+            ("for_in_statement", "left"),
+            ("catch_clause", "parameter"),
+        ]
+    }
+
     fn references(&self, w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
         references(w, site, out)
     }
@@ -160,7 +172,11 @@ fn params(w: &mut Walker, func: Node, idx: u32, is_ctor: bool) {
             w.add_field(&owner, w.text(pat), p, ty.clone().map(TypeHint::Named));
         }
         let (Some(ty), "identifier") = (ty, pat.kind()) else {
-            pattern_names(w, pat, BindingScope::Def(idx));
+            match p.child_by_field_name("value").filter(|v| v.kind() == "identifier" && pat.kind() == "identifier") {
+                // `(rules = release2026)`: as far as we can see, that's what it is.
+                Some(v) => w.add_binding(BindingScope::Def(idx), w.text(pat), TypeHint::Alias(w.text(v).to_string())),
+                None => pattern_names(w, pat, BindingScope::Def(idx)),
+            }
             continue;
         };
         w.add_binding(BindingScope::Def(idx), w.text(pat), TypeHint::Named(ty));
@@ -192,8 +208,13 @@ fn pattern_names(w: &mut Walker, pat: Node, scope: BindingScope) {
             }
         }
         "assignment_pattern" | "object_assignment_pattern" => {
-            if let Some(l) = pat.child_by_field_name("left") {
-                pattern_names(w, l, scope);
+            let (left, right) = (pat.child_by_field_name("left"), pat.child_by_field_name("right"));
+            match (left, right) {
+                (Some(l), Some(r)) if l.kind() != "object_pattern" && r.kind() == "identifier" => {
+                    w.add_binding(scope, w.text(l), TypeHint::Alias(w.text(r).to_string()));
+                }
+                (Some(l), _) => pattern_names(w, l, scope),
+                _ => {}
             }
         }
         "object_pattern" | "array_pattern" | "rest_pattern" => {
@@ -250,15 +271,51 @@ fn wrapper_calls(w: &mut Walker, mut call: Node, func: Node) {
     }
 }
 
+/// The function a member of an object literal registers under a name, as
+/// (key, function): `{ overtime }`, `{ overtime: payOvertime }`.
+fn registered<'a>(w: &Walker<'a>, m: Node) -> Option<(&'a str, &'a str)> {
+    let (key, value) = match m.kind() {
+        "shorthand_property_identifier" => (m, m),
+        "pair" => (m.child_by_field_name("key")?, m.child_by_field_name("value").filter(|v| v.kind() == "identifier")?),
+        _ => return None,
+    };
+    Some((w.text(key).trim_matches(|c| c == '"' || c == '\''), w.text(value)))
+}
+
+/// Whether a top-level name may be a function: imported, or declared in this file.
+fn may_be_function(w: &Walker, name: &str, decl: Node) -> bool {
+    let imported = |i: &Import| i.names.iter().any(|n| n.alias.as_ref().unwrap_or(&n.name) == name);
+    if w.facts.imports.iter().any(imported) || w.facts.defs.iter().any(|d| d.parent.is_none() && d.name == name && d.kind == DefKind::Function) {
+        return true;
+    }
+    // `function` declarations may come later in the file.
+    let mut root = decl;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    children(root).into_iter().any(|c| {
+        let c = c.child_by_field_name("declaration").unwrap_or(c);
+        c.kind().contains("function_declaration") && c.child_by_field_name("name").is_some_and(|n| w.text(n) == name)
+    })
+}
+
 /// `const api = { get() {}, put: (x) => x }` at the top level: a namespace
-/// object whose function members are its methods.
+/// object whose function members are its methods. So is a registry of
+/// functions written elsewhere, `const rules = { overtime, cap }`.
 fn object_namespace(w: &mut Walker, name: &str, decl: Node, obj: Node) -> bool {
     let is_fn_member = |m: &Node| {
         m.kind() == "method_definition"
             || (m.kind() == "pair" && m.child_by_field_name("value").is_some_and(|v| FUNC_VALUE_KINDS.contains(&v.kind())))
     };
-    if !w.scopes.is_empty() || !children(obj).iter().any(is_fn_member) {
+    if !w.scopes.is_empty() {
         return false;
+    }
+    let registers: Vec<(&str, &str)> = children(obj).into_iter().filter_map(|m| registered(w, m)).filter(|(_, v)| may_be_function(w, v, decl)).collect();
+    if registers.is_empty() && !children(obj).iter().any(is_fn_member) {
+        return false;
+    }
+    for (key, value) in registers {
+        w.add_binding(BindingScope::Owner(name.to_string()), key, TypeHint::Alias(value.to_string()));
     }
     let idx = w.add_def(name, DefKind::Object, decl, None, None);
     w.scopes.push(idx);
@@ -562,10 +619,32 @@ fn local_exports(w: &mut Walker, n: Node) {
 const TYPE_DEFINITIONS: &[&str] =
     &["class_declaration", "abstract_class_declaration", "class", "interface_declaration", "type_alias_declaration", "type_parameter"];
 
+/// Where a name is a value: `on(save)`, `[save]`, `{ save }`, `{ key: save }`, `(rules = all) =>`.
+const VALUE_PLACES: &[(&str, &str)] = &[
+    ("arguments", ""),
+    ("array", ""),
+    ("object", ""),
+    ("pair", "value"),
+    ("variable_declarator", "value"),
+    ("assignment_expression", "right"),
+    ("assignment_pattern", "right"),
+    ("object_assignment_pattern", "right"),
+    ("required_parameter", "value"),
+    ("optional_parameter", "value"),
+    ("public_field_definition", "value"),
+    ("field_definition", "value"),
+    ("return_statement", ""),
+    ("arrow_function", "body"),
+    ("ternary_expression", "consequence"),
+    ("ternary_expression", "alternative"),
+    ("jsx_expression", ""),
+];
+
 fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
     let n = site.node;
     let f = |name: &str| n.child_by_field_name(name);
     match n.kind() {
+        "identifier" | "shorthand_property_identifier" => out.extend(w.value_ref(site, VALUE_PLACES)),
         "import_statement" => return false,
         "export_statement" if f("source").is_some() => return false,
         "type_identifier" => {

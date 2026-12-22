@@ -43,6 +43,21 @@ impl Language for Python {
         &RULES
     }
 
+    fn local_places(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("assignment", "left"),
+            ("for_statement", "left"),
+            ("for_in_clause", "left"),
+            ("named_expression", "name"),
+            ("parameters", ""),
+            ("lambda_parameters", ""),
+            ("default_parameter", "name"),
+            ("typed_default_parameter", "name"),
+            ("typed_parameter", ""),
+            ("as_pattern_target", ""),
+        ]
+    }
+
     fn references(&self, w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
         references(w, site, out)
     }
@@ -262,6 +277,22 @@ fn visit(w: &mut Walker, n: Node) -> bool {
     }
 }
 
+/// Where a name is a value and could be a function.
+const VALUE_PLACES: &[(&str, &str)] = &[
+    ("argument_list", ""),
+    ("keyword_argument", "value"),
+    ("list", ""),
+    ("tuple", ""),
+    ("set", ""),
+    ("pair", "value"),
+    ("assignment", "right"),
+    ("expression_list", ""),
+    ("default_parameter", "value"),
+    ("typed_default_parameter", "value"),
+    ("return_statement", ""),
+    ("lambda", "body"),
+];
+
 fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
     let n = site.node;
     match n.kind() {
@@ -275,6 +306,11 @@ fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
             if !site.is_callee() {
                 out.extend(w.member_ref(n));
             }
+            true
+        }
+        // `RULES = {"overtime": overtime}`, `map(overtime, xs)`
+        "identifier" => {
+            out.extend(w.value_ref(site, VALUE_PLACES));
             true
         }
         _ => true,

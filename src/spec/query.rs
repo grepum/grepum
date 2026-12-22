@@ -10,7 +10,8 @@ use crate::facts::*;
 use crate::git::Repo;
 use crate::graph::Graph;
 use crate::lang::{dir_of, normalize_path};
-use crate::query::words;
+use crate::query::{self, words};
+use crate::refs::{self, Use};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -19,6 +20,10 @@ use std::io::{self, Write};
 const MAX_TEXT_CHARS: usize = 320;
 /// Longest source line printed for a link.
 const MAX_CODE_CHARS: usize = 110;
+/// Users of a function that `req impact` prints before the rest is only counted.
+const MAX_USERS: usize = 8;
+/// Requirements named for one of those users.
+const MAX_ALONGSIDE: usize = 5;
 
 /// File contents, from the worktree or the blobs of `--rev`.
 pub struct Text<'r> {
@@ -126,7 +131,10 @@ pub fn search(spec: &Spec, text: &mut Text, items: &[u32], query: &str, limit: u
         add(&s.title, 3.0);
         s.req.iter().for_each(|r| add(&r.name, 3.0));
         s.parents.iter().for_each(|p| add(p, 1.0));
-        text.section(spec, *i, s.own_end).iter().skip(1).for_each(|l| add(l, 1.0));
+        // The first line of a section is its title; a rule in JSON has no such line.
+        let data = spec.is_data(*i);
+        s.req.iter().filter(|_| data).for_each(|r| add(&r.statement, 1.0));
+        text.section(spec, *i, s.own_end).iter().skip(usize::from(!data)).for_each(|l| add(l, 1.0));
         // How much of the title the query names: "night supplement" means the rule
         // of that name before "Night supplement of interns".
         let title = words(&s.title);
@@ -213,6 +221,17 @@ fn coverage_label(spec: &Spec, item: u32, r: &Req) -> String {
     parts.join(", ")
 }
 
+/// `reviewed 2026-12-01 by Jane Doe`, or that the review is of an older revision.
+fn review_label(r: &Req) -> Option<String> {
+    let (v, current) = r.review()?;
+    Some(format!("reviewed {} by {}{}", v.date, v.by, if current { String::new() } else { format!(" (STALE: ~{})", v.rev) }))
+}
+
+/// Whether someone confirmed this revision.
+pub fn is_reviewed(r: &Req) -> bool {
+    r.review().is_some_and(|(_, current)| current)
+}
+
 fn head(spec: &Spec, item: u32) -> String {
     let s = &spec.items[item as usize].section;
     match &s.req {
@@ -252,12 +271,13 @@ fn write_link(out: &mut impl Write, g: &Graph, text: &mut Text, t: &Trace, inden
         None => "  (no revision given)".into(),
     };
     let name = if name.is_empty() { String::new() } else { format!("  {name}") };
-    writeln!(out, "{indent}{:<10}{name}  {at}  {code}{stale}", t.kind.label())
+    let many = if t.many { "  (parameterized)" } else { "" };
+    writeln!(out, "{indent}{:<10}{name}  {at}  {code}{many}{stale}", t.kind.label())
 }
 
 fn link_json(g: &Graph, text: &mut Text, t: &Trace) -> Value {
     let (name, at, code) = origin(g, text, t);
-    json!({"kind": t.kind.label(), "from": name, "at": at, "code": code, "stale": t.stale})
+    json!({"kind": t.kind.label(), "from": name, "at": at, "code": code, "stale": t.stale, "parameterized": t.many})
 }
 
 /// The requirements a definition is tagged with, one line each, for `show` and `context`.
@@ -285,6 +305,7 @@ fn write_req(out: &mut impl Write, g: &Graph, item: u32) -> io::Result<()> {
     writeln!(out, "    {}", clip(&r.statement, MAX_TEXT_CHARS))?;
     let mut facts = vec![coverage_label(&g.spec, item, r)];
     facts.extend(valid_label(r));
+    facts.extend(review_label(r));
     facts.retain(|f| !f.is_empty());
     if !r.depends.is_empty() {
         facts.push(format!("depends on {}", r.depends.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")));
@@ -304,8 +325,8 @@ pub fn print_list(out: &mut impl Write, g: &Graph, items: &[u32]) -> io::Result<
     for i in items {
         let Some(r) = g.spec.req(*i) else { continue };
         let cov = coverage_label(&g.spec, *i, r);
-        let valid = valid_label(r).map(|v| format!("; {v}")).unwrap_or_default();
-        writeln!(out, "{}  [{cov}{valid}]", head(&g.spec, *i))?;
+        let facts: Vec<String> = [Some(cov), valid_label(r), review_label(r)].into_iter().flatten().filter(|f| !f.is_empty()).collect();
+        writeln!(out, "{}  [{}]", head(&g.spec, *i), facts.join("; "))?;
     }
     Ok(())
 }
@@ -343,6 +364,7 @@ pub fn req_json(g: &Graph, item: u32) -> Value {
         "needs": r.needs.iter().map(|n| n.label()).collect::<Vec<_>>(),
         "depends": r.depends.iter().map(|d| match d.rev { Some(v) => format!("req~{}~{v}", d.name), None => format!("req~{}", d.name) }).collect::<Vec<_>>(),
         "impl": count(TraceKind::Impl), "test": count(TraceKind::Test),
+        "reviewed": r.review().map(|(v, current)| json!({"revision": v.rev, "date": v.date, "by": v.by, "current": current})),
     })
 }
 
@@ -385,6 +407,9 @@ pub fn doc_json(g: &Graph, text: &mut Text, item: u32, query: &str) -> Value {
 pub fn print_show(out: &mut impl Write, g: &Graph, text: &mut Text, item: u32) -> io::Result<()> {
     let s = &g.spec.items[item as usize].section;
     writeln!(out, "{}-{}", head(&g.spec, item), s.end_line)?;
+    if let Some(r) = s.req.as_ref().filter(|_| g.spec.is_data(item)) {
+        writeln!(out, "  {}\n", r.statement)?;
+    }
     for l in text.section(&g.spec, item, s.end_line) {
         writeln!(out, "  {l}")?;
     }
@@ -452,7 +477,6 @@ pub fn outline_json(g: &Graph, file: u32) -> Value {
 
 // ------------------------------------------------------------------ impact
 
-// [impl->req~grepum.req.impact~1]
 /// `start` and every requirement that depends on it, directly or not, with depth.
 pub fn dependents(spec: &Spec, start: &[u32]) -> Vec<(u32, u32)> {
     let mut seen: HashSet<u32> = start.iter().copied().collect();
@@ -478,7 +502,72 @@ fn covering(spec: &Spec, item: u32) -> impl Iterator<Item = &Trace> {
     v.into_iter()
 }
 
+/// Code that uses a definition a requirement is tagged on.
+struct User {
+    file: u32,
+    line: u32,
+    /// None: code outside any definition.
+    def: Option<u32>,
+    kind: Use,
+    /// Other requirements implemented by code this user also uses.
+    alongside: Vec<u32>,
+}
+
+// [impl->req~grepum.req.impact~2]
+/// What uses the code of `item` at `def`, once per user. An object that only
+/// collects functions (`const rules = { overtime, cap }`) isn't where they
+/// run, so what uses the object is listed too.
+fn users(g: &Graph, idx: &query::Index, item: u32, def: u32) -> Vec<User> {
+    let mut out: Vec<User> = vec![];
+    let mut targets = vec![def];
+    let mut k = 0;
+    while k < targets.len() {
+        for s in refs::sites(g, idx, &targets[k..=k], &[]) {
+            // Its own test is listed as such; a user is listed once.
+            let tagged = |d: u32| g.spec.traces.iter().any(|t| t.to == Some(item) && matches!(t.from, Origin::Code { def: Some(x), .. } if x == d));
+            let known = match s.from {
+                Some(d) => d == def || tagged(d) || out.iter().any(|u| u.def == Some(d)),
+                None => {
+                    let test = |t: &Trace| t.kind == TraceKind::Test && matches!(t.from, Origin::Code { file, .. } if file == s.file);
+                    out.iter().any(|u| u.def.is_none() && (u.file, u.line) == (s.file, s.line)) || g.spec.traces.iter().any(|t| t.to == Some(item) && test(t))
+                }
+            };
+            if known {
+                continue;
+            }
+            if let Some(d) = s.from.filter(|d| s.kind == Use::Value && g.defs[*d as usize].kind == DefKind::Object) {
+                targets.push(d);
+            }
+            let mut alongside: Vec<u32> = vec![];
+            for e in s.from.iter().flat_map(|d| idx.outgoing.get(d)).flatten().map(|e| &g.edges[*e]) {
+                for t in g.spec.traces.iter().filter(|t| t.kind == TraceKind::Impl && matches!(t.from, Origin::Code { def: Some(x), .. } if x == e.to)) {
+                    alongside.extend(t.to.filter(|i| *i != item && !alongside.contains(i)));
+                }
+            }
+            out.push(User { file: s.file, line: s.line, def: s.from, kind: s.kind, alongside });
+        }
+        k += 1;
+    }
+    // Users that say which rules meet come first.
+    out.sort_by_key(|u| (u.alongside.is_empty(), u.def.is_none()));
+    out
+}
+
+/// The definition an `impl` tag stands on.
+fn implementing(t: &Trace) -> Option<u32> {
+    match t.from {
+        Origin::Code { def, .. } if t.kind == TraceKind::Impl => def,
+        _ => None,
+    }
+}
+
+fn user_name(g: &Graph, u: &User) -> String {
+    u.def.map_or("(top level)".into(), |d| g.defs[d as usize].qual.clone())
+}
+
 pub fn print_impact(out: &mut impl Write, g: &Graph, text: &mut Text, start: &[u32]) -> io::Result<()> {
+    let idx = query::Index::new(g);
+    let mut using = HashSet::new();
     let all = dependents(&g.spec, start);
     let mut code = HashSet::new();
     for (depth, item) in &all {
@@ -491,20 +580,58 @@ pub fn print_impact(out: &mut impl Write, g: &Graph, text: &mut Text, start: &[u
         for t in covering(&g.spec, *item) {
             code.insert(origin(g, text, t).1);
             write_link(out, g, text, t, &indent)?;
+            let Some(def) = implementing(t) else { continue };
+            let found = users(g, &idx, *item, def);
+            using.extend(found.iter().map(|u| (u.file, u.line)));
+            for u in found.iter().take(MAX_USERS) {
+                let f = &g.files[u.file as usize];
+                let line = text.line(&f.path, &f.oid, u.line);
+                writeln!(out, "{indent}  used-by  {}  {}:{}  {line}", user_name(g, u), f.path, u.line)?;
+                if !u.alongside.is_empty() {
+                    let ids: Vec<String> = u.alongside.iter().take(MAX_ALONGSIDE).filter_map(|i| g.spec.req(*i)).map(Req::id).collect();
+                    let more = u.alongside.len() - ids.len();
+                    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+                    writeln!(out, "{indent}           which also uses {}{more}", ids.join(", "))?;
+                }
+            }
+            if found.len() > MAX_USERS {
+                writeln!(out, "{indent}  ... {} more; `grepum refs {}` lists all", found.len() - MAX_USERS, g.defs[def as usize].qual)?;
+            }
         }
         if covering(&g.spec, *item).next().is_none() {
             writeln!(out, "{indent}(no code is tagged with it)")?;
         }
     }
-    writeln!(out, "{} dependent requirement(s), {} place(s) in code; `<-` depends on the one above it", all.len() - start.len(), code.len())
+    writeln!(out, "{} dependent requirement(s), {} place(s) in code; `<-` depends on the one above it", all.len() - start.len(), code.len())?;
+    if !using.is_empty() {
+        writeln!(out, "{} more place(s) use that code (`used-by`): inferred from the code graph, not tagged; check whether they rely on the rule", using.len())?;
+    }
+    Ok(())
 }
 
 pub fn impact_json(g: &Graph, text: &mut Text, start: &[u32]) -> Value {
+    let idx = query::Index::new(g);
+    let used_by = |item: u32, def: u32| -> Vec<Value> {
+        let id = |i: &u32| g.spec.req(*i).map(Req::id);
+        let one = |u: &User| json!({
+            "from": user_name(g, u), "at": format!("{}:{}", g.files[u.file as usize].path, u.line), "kind": u.kind.label(),
+            "also_uses": u.alongside.iter().filter_map(id).collect::<Vec<_>>(), "inferred": true,
+        });
+        users(g, &idx, item, def).iter().map(one).collect()
+    };
     Value::Array(
         dependents(&g.spec, start)
             .into_iter()
             .map(|(depth, i)| {
-                let code: Vec<Value> = covering(&g.spec, i).map(|t| link_json(g, text, t)).collect();
+                let code: Vec<Value> = covering(&g.spec, i)
+                    .map(|t| {
+                        let mut link = link_json(g, text, t);
+                        if let Some(def) = implementing(t) {
+                            link["used_by"] = Value::Array(used_by(i, def));
+                        }
+                        link
+                    })
+                    .collect();
                 json!({"depth": depth, "requirement": req_json(g, i), "code": code})
             })
             .collect(),
@@ -521,7 +648,9 @@ pub enum Severity {
 
 /// `Finding::kind` of a requirement without the code or tests it needs.
 const UNCOVERED: &str = "uncovered";
-/// Uncovered requirements printed before the rest is only counted.
+/// `Finding::kind` of a requirement nobody confirmed, with `req check --reviewed`.
+const UNREVIEWED: &str = "unreviewed";
+/// Findings of either kind printed before the rest is only counted.
 const MAX_UNCOVERED: usize = 25;
 
 pub struct Finding {
@@ -534,9 +663,11 @@ pub struct Finding {
 // [impl->req~grepum.req.coverage~1]
 // [impl->req~grepum.req.stale~1]
 // [impl->req~grepum.req.validity~1]
+// [impl->req~grepum.req.review~1]
 /// Everything wrong with the requirements in `areas` (all when empty) and
-/// their links. `exists` says whether a repo path exists.
-pub fn check(g: &Graph, areas: &[String], exists: &dyn Fn(&str) -> bool) -> Vec<Finding> {
+/// their links. `exists` says whether a repo path exists; `reviewed` asks for
+/// a review of every active requirement's current revision.
+pub fn check(g: &Graph, areas: &[String], reviewed: bool, exists: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let spec = &g.spec;
     let mut out = vec![];
     let mut add = |severity, kind, at: String, message: String| out.push(Finding { severity, kind, at, message });
@@ -574,6 +705,14 @@ pub fn check(g: &Graph, areas: &[String], exists: &dyn Fn(&str) -> bool) -> Vec<
         }
         if r.draft {
             continue;
+        }
+        match r.review() {
+            Some((v, false)) => {
+                let msg = format!("{}: {} reviewed ~{} on {}; have ~{} reviewed, then add `Reviewed: ~{}, <day>, <who>`", r.id(), v.by, v.rev, v.date, r.rev, r.rev);
+                add(if reviewed { Error } else { Warning }, "stale-review", spec.loc(*i), msg);
+            }
+            None if reviewed => add(Error, UNREVIEWED, spec.loc(*i), format!("{}  {}", r.id(), spec.items[*i as usize].section.title)),
+            _ => {}
         }
         let mut missing = vec![];
         for need in &r.needs {
@@ -614,33 +753,37 @@ pub fn check(g: &Graph, areas: &[String], exists: &dyn Fn(&str) -> bool) -> Vec<
         }
     }
     // What's broken comes before what's merely not done yet.
-    out.sort_by_key(|f| (f.severity, f.kind == UNCOVERED));
+    out.sort_by_key(|f| (f.severity, [UNCOVERED, UNREVIEWED].iter().position(|k| *k == f.kind)));
     out
 }
 
 pub fn print_check(out: &mut impl Write, g: &Graph, areas: &[String], findings: &[Finding]) -> io::Result<()> {
-    let uncovered = findings.iter().filter(|f| f.kind == UNCOVERED).count();
-    let mut shown = 0;
-    for f in findings {
-        if f.kind == UNCOVERED {
-            shown += 1;
-            if shown > MAX_UNCOVERED {
+    for (n, f) in findings.iter().enumerate() {
+        if [UNCOVERED, UNREVIEWED].contains(&f.kind) {
+            // Sorted, so findings of a kind follow each other.
+            let before = findings[..n].iter().rev().take_while(|p| p.kind == f.kind).count();
+            let last = findings.get(n + 1).is_none_or(|next| next.kind != f.kind);
+            if before >= MAX_UNCOVERED {
+                if last {
+                    writeln!(out, "        ... {} more {}; narrow with `grepum req check <area>` (--json has all)", before + 1 - MAX_UNCOVERED, f.kind)?;
+                }
                 continue;
             }
         }
         let sev = if f.severity == Severity::Error { "error" } else { "warning" };
         writeln!(out, "{sev:<8}{:<12}  {}  {}", f.kind, f.at, f.message)?;
     }
-    if shown > MAX_UNCOVERED {
-        writeln!(out, "        ... {} more uncovered; narrow with `grepum req check <area>` (--json has all)", shown - MAX_UNCOVERED)?;
+    if findings.iter().any(|f| f.kind == UNREVIEWED) {
+        writeln!(out, "        record a review as a field of the requirement: `- Reviewed: ~1, 2026-12-01, Jane Doe` (revision, day, name or role)")?;
     }
-    if uncovered > 0 {
+    if findings.iter().any(|f| f.kind == UNCOVERED) {
         writeln!(out, "        cover one with a comment above its code or test: `[impl->req~name~1]`, `[test->req~name~1]`")?;
     }
     let reqs: Vec<(u32, &Req)> = g.spec.reqs().filter(|(_, r)| in_area(&r.name, areas)).collect();
     let covered = |i: u32, k: Coverage| g.spec.traces.iter().any(|t| t.to == Some(i) && !t.stale && t.kind == k.into());
     let full = reqs.iter().filter(|(i, r)| !r.draft && r.needs.iter().all(|k| covered(*i, *k))).count();
     let drafts = reqs.iter().filter(|(_, r)| r.draft).count();
+    let reviewed = reqs.iter().filter(|(_, r)| is_reviewed(r)).count();
     let errors = findings.iter().filter(|f| f.severity == Severity::Error).count();
     if reqs.is_empty() {
         writeln!(out, "no requirements{}; `grepum req guide` shows how to write one", if areas.is_empty() { "" } else { " in that area" })?;
@@ -648,8 +791,9 @@ pub fn print_check(out: &mut impl Write, g: &Graph, areas: &[String], findings: 
     }
     writeln!(
         out,
-        "{} requirement(s): {full} covered{}; {errors} error(s), {} warning(s)",
+        "{} requirement(s): {full} covered{}{}; {errors} error(s), {} warning(s)",
         reqs.len(),
+        if reviewed > 0 { format!(", {reviewed} reviewed") } else { String::new() },
         if drafts > 0 { format!(", {drafts} draft") } else { String::new() },
         findings.len() - errors
     )

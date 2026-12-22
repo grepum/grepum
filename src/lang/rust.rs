@@ -40,6 +40,17 @@ impl Language for Rust {
         &RULES
     }
 
+    fn local_places(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("let_declaration", "pattern"),
+            ("let_condition", "pattern"),
+            ("parameter", "pattern"),
+            ("closure_parameters", ""),
+            ("for_expression", "pattern"),
+            ("match_arm", "pattern"),
+        ]
+    }
+
     fn references(&self, w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
         references(w, site, out)
     }
@@ -310,6 +321,20 @@ fn visit(w: &mut Walker, n: Node) -> bool {
 /// Kinds whose `name` is the type being defined, not a use of it.
 const TYPE_DEFINITIONS: &[&str] = &["struct_item", "enum_item", "union_item", "type_item", "trait_item", "associated_type"];
 
+/// Where a name is a value and could be a function.
+const VALUE_PLACES: &[(&str, &str)] = &[
+    ("arguments", ""),
+    ("array_expression", ""),
+    ("tuple_expression", ""),
+    ("reference_expression", "value"),
+    ("let_declaration", "value"),
+    ("const_item", "value"),
+    ("static_item", "value"),
+    ("field_initializer", "value"),
+    ("shorthand_field_initializer", ""),
+    ("assignment_expression", "right"),
+];
+
 fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
     let n = site.node;
     let f = |name: &str| n.child_by_field_name(name);
@@ -326,8 +351,10 @@ fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
             out.extend(w.type_ref(n));
             return false;
         }
-        // `DefKind::Function`, `Repo::new()`: the path names a type.
+        // `DefKind::Function`, `Repo::new()`: the path names a type; `map(util::norm)` a function.
+        "identifier" => out.extend(w.value_ref(site, VALUE_PLACES)),
         "scoped_identifier" => {
+            out.extend(w.value_ref(site, VALUE_PLACES).filter(|r| r.name.starts_with(char::is_lowercase)));
             if let Some(path) = f("path") {
                 let (name, qualifier) = w.split_callee(path);
                 if let Some(name) = name.filter(|s| s.starts_with(char::is_uppercase) && s != "Self") {

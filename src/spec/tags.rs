@@ -27,7 +27,8 @@ pub fn collect(support: &dyn Language, src: &[u8], tree: &Tree, defs: &[Def]) ->
             let node = tree.root_node().descendant_for_byte_range(at, at + 1).and_then(comment);
             if let Some(node) = node {
                 let (code, def) = target(support, src, node, row as u32 + 1, defs);
-                out.push(Tag { kind, req, at: code, def });
+                let many = kind == Coverage::Test && many_cases(src, tree, node, code);
+                out.push(Tag { kind, req, at: code, def, many });
             }
         }
         offset += line.len() + 1;
@@ -115,6 +116,71 @@ fn target(support: &dyn Language, src: &[u8], comment: Node, tag_line: u32, defs
         Some(d) => (defs[d as usize].line, def),
         None => (tag_line, def),
     }
+}
+
+// [impl->req~grepum.req.parameterized~1]
+/// Whether the test on line `at` runs once per case: in a loop or a callback
+/// of `forEach`/`map`, by `test.each`, by a decorator or attribute, or with
+/// subtests in a loop of its own.
+fn many_cases(src: &[u8], tree: &Tree, comment: Node, at: u32) -> bool {
+    let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or_default();
+    let is_loop = |n: Node| matches!(n.kind(), "for_statement" | "for_in_statement" | "for_expression" | "for_range_loop" | "while_statement" | "while_expression" | "loop_expression");
+    let over_cases = |f: &str| [".each", ".forEach", ".map", ".flatMap"].iter().any(|m| f.ends_with(m));
+
+    // The largest node that starts on the line: the whole statement or function.
+    let start: usize = src.split_inclusive(|b| *b == b'\n').take(at as usize - 1).map(<[u8]>::len).sum();
+    let indent = src[start..].iter().take_while(|b| **b == b' ' || **b == b'\t').count();
+    let Some(mut node) = tree.root_node().descendant_for_byte_range(start + indent, start + indent) else { return false };
+    while let Some(p) = node.parent().filter(|p| p.start_byte() == node.start_byte() && p.parent().is_some()) {
+        node = p;
+    }
+
+    // `test.each(cases)('...', fn)`, and `` test.each`table`('...', fn) ``.
+    let mut call = node;
+    while matches!(call.kind(), "expression_statement" | "call_expression" | "await_expression") {
+        if call.kind() == "call_expression" && call.child_by_field_name("function").is_some_and(|f| over_cases(text(f))) {
+            return true;
+        }
+        let Some(c) = call.child_by_field_name("function").or_else(|| call.named_child(0)) else { break };
+        call = c;
+    }
+
+    // `@pytest.mark.parametrize`, `#[case(..)]`, `TEST_P(..)`: next to the test, on either side of the tag.
+    let marks = |n: Node| ["parametrize", "parameterized", "#[case", "#[test_case", "#[values"].iter().any(|m| text(n).contains(m));
+    let lead = |n: &Node| n.kind().contains("comment") || n.kind() == "attribute_item" || n.kind() == "decorator";
+    let siblings = |n: Node| {
+        let before = std::iter::successors(n.prev_named_sibling(), |s| s.prev_named_sibling()).take_while(lead).any(marks);
+        before || std::iter::successors(Some(n), |s| s.next_named_sibling()).take_while(lead).any(marks)
+    };
+    if siblings(node) || siblings(comment) || text(node).starts_with("TEST_P(") {
+        return true;
+    }
+
+    // `for _, c := range cases { t.Run(...) }`, `with self.subTest(...)`.
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        if is_loop(n) && [".Run(", ".subTest("].iter().any(|m| text(n).contains(m)) {
+            return true;
+        }
+        todo.extend(n.named_children(&mut n.walk()));
+    }
+
+    let mut cur = node;
+    while let Some(p) = cur.parent() {
+        if is_loop(p) || (p.kind() == "decorated_definition" && p.named_children(&mut p.walk()).take_while(lead).any(marks)) {
+            return true;
+        }
+        // Only what a callback holds is repeated, not the list of cases beside it.
+        let callback = matches!(cur.kind(), "arrow_function" | "function_expression");
+        if callback && p.kind() == "arguments" && p.parent().and_then(|c| c.child_by_field_name("function")).is_some_and(|f| over_cases(text(f)) || text(f).contains(".each(") || text(f).contains(".each`")) {
+            return true;
+        }
+        if matches!(p.kind(), "function_declaration" | "function_definition" | "function_item" | "method_definition" | "method_declaration") {
+            return false;
+        }
+        cur = p;
+    }
+    false
 }
 
 /// Rust's line comments include their newline; the row they end on is the one before.

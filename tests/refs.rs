@@ -243,3 +243,71 @@ fn cpp_members_through_implicit_this() {
     assert!(only.contains("(no references found)"), "{only}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Functions in lists, objects, arguments and assignments are uses; a local of
+/// the same name isn't.
+#[test]
+fn functions_used_as_values() {
+    let root = setup("values");
+    write(&root, "v/rules.ts", "\
+export function overtime(h: number) { return h }
+export function cap(n: number) { return n }
+export function save() {}
+");
+    write(&root, "v/release.ts", "\
+import { overtime, cap, save } from './rules'
+export const release2026 = { overtime, top: cap }
+export function calculate(h: number, rules = release2026) {
+  return rules.top(rules.overtime(h))
+}
+export function direct(h: number) { return release2026.overtime(h) }
+export const list = [overtime]
+export function bind(on: (f: () => void) => void) { on(save) }
+export function shadow(overtime: number) { return [overtime] }
+export function other() { const cap = 1; return { cap } }
+");
+    write(&root, "v/reg.py", "\
+def night(h): return h
+def sunday(h): return h
+
+RULES = [night, {'s': sunday}]
+
+def run(night):
+    return [night]
+");
+    write(&root, "v/reg.rs", "\
+fn tax(x: u32) -> u32 { x }
+const ALL: &[fn(u32) -> u32] = &[tax];
+fn go(xs: &[u32]) { xs.iter().copied().map(tax).count(); }
+fn local(tax: u32) -> [u32; 1] { [tax] }
+");
+    write(&root, "v/reg.go", "\
+package v
+
+func Bonus(x int) int { return x }
+
+var rules = []func(int) int{Bonus}
+
+func shadow(Bonus int) []int { return []int{Bonus} }
+");
+    write(&root, "v/reg.cpp", "\
+int rebate(int x) { return x; }
+typedef int (*Fn)(int); Fn table[] = { rebate };
+int other(int rebate) { int xs[] = { rebate }; return xs[0]; }
+");
+    assert_eq!(
+        refs(&root, "overtime"),
+        set(&["v/release.ts:2 value release2026", "v/release.ts:4 call calculate", "v/release.ts:6 call direct", "v/release.ts:7 value -"])
+    );
+    assert_eq!(refs(&root, "cap"), set(&["v/release.ts:2 value release2026", "v/release.ts:4 call calculate"]));
+    assert_eq!(refs(&root, "save"), set(&["v/release.ts:8 value bind"]));
+    assert_eq!(refs(&root, "release2026"), set(&["v/release.ts:3 value calculate"]));
+    let callers = grepum(&root, &["callers", "overtime"]);
+    assert!(callers.contains("calculate") && callers.contains("direct") && !callers.contains("shadow"), "{callers}");
+    assert_eq!(refs(&root, "night"), set(&["v/reg.py:4 value -"]));
+    assert_eq!(refs(&root, "sunday"), set(&["v/reg.py:4 value -"]));
+    assert_eq!(refs(&root, "tax"), set(&["v/reg.rs:2 value -", "v/reg.rs:3 value go"]));
+    assert_eq!(refs(&root, "Bonus"), set(&["v/reg.go:5 value -"]));
+    assert_eq!(refs(&root, "rebate"), set(&["v/reg.cpp:2 value -"]));
+    let _ = std::fs::remove_dir_all(&root);
+}

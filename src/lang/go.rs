@@ -45,6 +45,17 @@ impl Language for Go {
         &RULES
     }
 
+    fn local_places(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("short_var_declaration", "left"),
+            ("range_clause", "left"),
+            ("var_spec", "name"),
+            ("const_spec", "name"),
+            ("parameter_declaration", "name"),
+            ("type_switch_statement", "alias"),
+        ]
+    }
+
     fn references(&self, w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
         references(w, site, out)
     }
@@ -205,6 +216,9 @@ fn visit(w: &mut Walker, n: Node) -> bool {
     }
 }
 
+/// Where a name is a value and could be a function.
+const VALUE_PLACES: &[(&str, &str)] = &[("argument_list", ""), ("literal_element", ""), ("expression_list", "")];
+
 fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
     let n = site.node;
     let f = |name: &str| n.child_by_field_name(name);
@@ -226,6 +240,14 @@ fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
         "selector_expression" => {
             if !site.is_callee() {
                 out.extend(w.member_ref(n));
+            }
+        }
+        "identifier" => {
+            // `Conn{id: 1}`: a key is a field, not a value.
+            let element = site.parent();
+            let key = site.grandparent().is_some_and(|g| g.kind() == "keyed_element" && g.named_child(0).map(|c| c.id()) == element.map(|e| e.id()));
+            if !key {
+                out.extend(w.value_ref(site, VALUE_PLACES));
             }
         }
         // `Conn{id: 1}`: the keys are the struct's fields.

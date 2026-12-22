@@ -8,10 +8,12 @@
 //!
 //! - `id`: the `req~name~rev` syntax
 //! - `markdown`: sections and requirements of a file
+//! - `json`: requirements kept as data, by the mapping in `grepum.json`
 //! - `tags`: coverage tags in code comments
 //! - `query`: search, coverage check, impact, and how they print
 
 pub mod id;
+pub mod json;
 pub mod markdown;
 pub mod query;
 pub mod tags;
@@ -28,7 +30,7 @@ pub struct SpecFile {
     pub oid: String,
 }
 
-/// A section of a Markdown file; a requirement when `section.req` is set.
+/// A section of a Markdown file, or a rule in a JSON file; a requirement when `section.req` is set.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Item {
     pub file: u32,
@@ -90,6 +92,8 @@ pub struct Trace {
     /// doesn't exist (then `stale`). None: no such requirement.
     pub to: Option<u32>,
     pub stale: bool,
+    /// A test that runs once per case (`Tag::many`).
+    pub many: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -106,7 +110,7 @@ pub struct Spec {
     pub files: Vec<SpecFile>,
     pub items: Vec<Item>,
     pub traces: Vec<Trace>,
-    /// Mistakes in the Markdown itself.
+    /// Mistakes in the Markdown or JSON itself.
     pub problems: Vec<Problem>,
 }
 
@@ -138,6 +142,11 @@ impl Spec {
             .filter(|(_, it)| it.file == file && it.section.line <= line && line <= it.section.end_line)
             .max_by_key(|(_, it)| it.section.line)
             .map(|(i, _)| i as u32)
+    }
+
+    /// Whether an item comes from a JSON file, where the source doesn't show its sentence.
+    pub fn is_data(&self, item: u32) -> bool {
+        Lang::from_path(&self.files[self.items[item as usize].file as usize].path) != Some(Lang::Markdown)
     }
 
     pub fn file(&self, path: &str) -> Option<u32> {
@@ -172,14 +181,14 @@ pub fn link(docs: &[Input], code: &[Input], files: &[GFile]) -> Spec {
         let revs = by_name.get(r.name.as_str());
         let exact = revs.and_then(|v| v.iter().find(|(rev, _)| Some(*rev) == r.rev));
         let to = exact.or_else(|| revs.and_then(|v| v.iter().max_by_key(|(rev, _)| *rev)));
-        Trace { kind, from, line: r.line, at, name: r.name.clone(), rev: r.rev, to: to.map(|(_, i)| *i), stale: exact.is_none() && to.is_some() }
+        Trace { kind, from, line: r.line, at, name: r.name.clone(), rev: r.rev, to: to.map(|(_, i)| *i), stale: exact.is_none() && to.is_some(), many: false }
     };
 
     let mut traces = vec![];
     for (fi, inp) in code.iter().enumerate() {
         for t in &inp.facts.tags {
             let from = Origin::Code { file: fi as u32, def: t.def.map(|d| files[fi].first_def + d) };
-            traces.push(trace(t.kind.into(), from, &t.req, t.at));
+            traces.push(Trace { many: t.many, ..trace(t.kind.into(), from, &t.req, t.at) });
         }
     }
     let mut first = 0u32;
@@ -205,7 +214,7 @@ pub fn link(docs: &[Input], code: &[Input], files: &[GFile]) -> Spec {
             if to.is_some() && to != Some(first + s) {
                 debug_assert!(fi < spec.files.len());
                 let from = Origin::Item(first + s);
-                traces.push(Trace { kind: TraceKind::Link, from, line: *line, at: *line, name: String::new(), rev: None, to, stale: false });
+                traces.push(Trace { kind: TraceKind::Link, from, line: *line, at: *line, name: String::new(), rev: None, to, stale: false, many: false });
             }
         }
         first += doc.sections.len() as u32;

@@ -110,6 +110,9 @@ pub enum RefKind {
     /// A member read, written or passed without calling it: `a.b`, `self.x = 1`,
     /// `Binding { line, .. }`, C++ `count_` in a method (implicit `this->`).
     Field,
+    /// A name used as a value where a function could be: an argument, a list or
+    /// object element, a default. Links only if it names a function or type.
+    Value,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -235,6 +238,8 @@ pub struct Tag {
     pub at: u32,
     /// The definition it stands for (index in the file), if any.
     pub def: Option<u32>,
+    /// A test that runs once per case, so the tag doesn't say which case it means.
+    pub many: bool,
 }
 
 /// What a Markdown file holds.
@@ -266,6 +271,15 @@ pub struct Section {
     pub req: Option<Req>,
 }
 
+/// `Reviewed: ~1, 2026-12-01, Jane Doe`: someone who knows the subject confirmed that revision.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub rev: u32,
+    pub date: String,
+    /// Name or role.
+    pub by: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Req {
     pub name: String,
@@ -281,12 +295,35 @@ pub struct Req {
     pub cases: Vec<String>,
     /// `Status: draft`: not expected to be covered yet.
     pub draft: bool,
+    pub reviews: Vec<Review>,
     /// Fingerprint of the text, whitespace ignored.
     pub body: u64,
 }
 
 impl Req {
+    pub fn new(name: String, rev: u32, body: u64) -> Req {
+        Req {
+            name,
+            rev,
+            statement: String::new(),
+            valid: (None, None),
+            source: None,
+            depends: vec![],
+            needs: vec![Coverage::Impl, Coverage::Test],
+            cases: vec![],
+            draft: false,
+            reviews: vec![],
+            body,
+        }
+    }
+
     pub fn id(&self) -> String {
         format!("req~{}~{}", self.name, self.rev)
+    }
+
+    /// The newest review, and whether it's of this revision.
+    pub fn review(&self) -> Option<(&Review, bool)> {
+        let newest = self.reviews.iter().max_by_key(|r| (r.rev, &r.date))?;
+        Some((newest, newest.rev == self.rev))
     }
 }

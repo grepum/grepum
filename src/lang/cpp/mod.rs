@@ -109,6 +109,16 @@ impl Language for Cpp {
         &RULES
     }
 
+    fn local_places(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("declaration", "declarator"),
+            ("init_declarator", "declarator"),
+            ("parameter_declaration", "declarator"),
+            ("optional_parameter_declaration", "declarator"),
+            ("for_range_loop", "declarator"),
+        ]
+    }
+
     fn references(&self, w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
         references(w, site, out)
     }
@@ -392,6 +402,16 @@ fn is_declared_name(site: &RefSite) -> bool {
 const TYPE_DEFINITIONS: &[&str] =
     &["class_specifier", "struct_specifier", "union_specifier", "enum_specifier", "alias_declaration", "concept_definition"];
 
+/// Where a name is a value and could be a function (`&` may come before it).
+const VALUE_PLACES: &[(&str, &str)] = &[
+    ("argument_list", ""),
+    ("initializer_list", ""),
+    ("init_declarator", "value"),
+    ("assignment_expression", "right"),
+    ("pointer_expression", "argument"),
+    ("return_statement", ""),
+];
+
 fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
     let n = site.node;
     let parent = site.parent_kind();
@@ -422,6 +442,7 @@ fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
                 inner = nm;
             }
             let (name, qualifier) = w.split_callee(n);
+            out.extend(w.value_ref(site, VALUE_PLACES).filter(|_| inner.kind() == "identifier"));
             if matches!(inner.kind(), "type_identifier" | "template_type") {
                 if let Some(name) = name {
                     out.push(Reference { kind: RefKind::Type, name, qualifier, line: line(n) });
@@ -449,7 +470,9 @@ fn references(w: &Walker, site: &RefSite, out: &mut Vec<Reference>) -> bool {
         }
         // A bare name in a method may be a member (implicit `this->`); the resolver
         // keeps it only when it isn't a local and the class has such a field.
-        "identifier" if in_method => {
+        "identifier" if !in_method => out.extend(w.value_ref(site, VALUE_PLACES)),
+        "identifier" => {
+            out.extend(w.value_ref(site, VALUE_PLACES));
             let declares = is_declared_name(site) || parent == "structured_binding_declarator" || parent.starts_with("preproc");
             if !declares && !site.is_callee() && !matches!(parent, "qualified_identifier" | "labeled_statement" | "goto_statement") {
                 out.push(Reference { kind: RefKind::Field, name: w.text(n).to_string(), qualifier: None, line: line(n) });
